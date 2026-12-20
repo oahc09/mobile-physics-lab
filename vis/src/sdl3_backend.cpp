@@ -1,6 +1,9 @@
 #include "sdl3_backend.hpp"
 
 #include <SDL3/SDL.h>
+#include <imgui.h>
+#include <imgui_impl_sdl3.h>
+#include <imgui_impl_sdlrenderer3.h>
 
 #include <algorithm>
 #include <cctype>
@@ -27,6 +30,41 @@ inline SDL_FColor toFColor(const ColorRGBA& c, float scale = 1.0f) {
 inline void setColor(SDL_Renderer* r, const ColorRGBA& c) {
     SDL_SetRenderDrawColor(r, c.r, c.g, c.b, c.a);
 }
+void applyDarkImGuiStyle() {
+    ImGui::StyleColorsDark();
+    ImGuiStyle& st = ImGui::GetStyle();
+    st.WindowRounding = 0.0f;
+    st.ChildRounding = 4.0f;
+    st.FrameRounding = 4.0f;
+    st.PopupRounding = 4.0f;
+    st.ScrollbarRounding = 4.0f;
+    st.GrabRounding = 4.0f;
+    st.WindowBorderSize = 1.0f;
+    st.FrameBorderSize = 1.0f;
+    st.WindowPadding = ImVec2(12.0f, 10.0f);
+    st.FramePadding = ImVec2(8.0f, 4.0f);
+    st.ItemSpacing = ImVec2(8.0f, 6.0f);
+
+    ImVec4* c = st.Colors;
+    c[ImGuiCol_WindowBg]         = ImVec4(0.075f, 0.106f, 0.161f, 0.98f);
+    c[ImGuiCol_TitleBg]          = ImVec4(0.090f, 0.133f, 0.204f, 1.00f);
+    c[ImGuiCol_TitleBgActive]    = ImVec4(0.110f, 0.165f, 0.255f, 1.00f);
+    c[ImGuiCol_Border]           = ImVec4(0.200f, 0.267f, 0.376f, 1.00f);
+    c[ImGuiCol_FrameBg]          = ImVec4(0.118f, 0.161f, 0.235f, 1.00f);
+    c[ImGuiCol_FrameBgHovered]   = ImVec4(0.165f, 0.227f, 0.329f, 1.00f);
+    c[ImGuiCol_FrameBgActive]    = ImVec4(0.196f, 0.278f, 0.400f, 1.00f);
+    c[ImGuiCol_SliderGrab]       = ImVec4(0.220f, 0.741f, 0.973f, 1.00f);
+    c[ImGuiCol_SliderGrabActive] = ImVec4(0.490f, 0.827f, 0.988f, 1.00f);
+    c[ImGuiCol_CheckMark]        = ImVec4(0.204f, 0.827f, 0.600f, 1.00f);
+    c[ImGuiCol_Button]           = ImVec4(0.145f, 0.220f, 0.345f, 1.00f);
+    c[ImGuiCol_ButtonHovered]    = ImVec4(0.196f, 0.310f, 0.486f, 1.00f);
+    c[ImGuiCol_ButtonActive]     = ImVec4(0.220f, 0.420f, 0.640f, 1.00f);
+    c[ImGuiCol_Header]           = ImVec4(0.157f, 0.243f, 0.376f, 1.00f);
+    c[ImGuiCol_HeaderHovered]    = ImVec4(0.204f, 0.329f, 0.502f, 1.00f);
+    c[ImGuiCol_Separator]        = ImVec4(0.216f, 0.290f, 0.412f, 1.00f);
+    c[ImGuiCol_Text]             = ImVec4(0.925f, 0.949f, 0.976f, 1.00f);
+}
+
 
 // ---------------- Minimal 5x7 Bitmap Font (zero external font deps) ----------------
 const uint8_t* glyph5x7(char rawCh) {
@@ -736,6 +774,14 @@ bool SDL3Backend::initWindow(const std::string& title, int width, int height) {
         return false;
     }
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    applyDarkImGuiStyle();
+    if (ImGui_ImplSDL3_InitForSDLRenderer(window_, renderer_) &&
+        ImGui_ImplSDLRenderer3_Init(renderer_)) {
+        imguiReady_ = true;
+    }
     return true;
 }
 
@@ -755,14 +801,34 @@ bool SDL3Backend::initOffscreen(int width, int height) {
         return false;
     }
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    applyDarkImGuiStyle();
+    if (ImGui_ImplSDLRenderer3_Init(renderer_)) {
+        imguiReady_ = true;
+    }
     return true;
 }
 
 void SDL3Backend::shutdown() {
+    if (imguiReady_) {
+        ImGui_ImplSDLRenderer3_Shutdown();
+        if (!offscreen_) ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+        imguiReady_ = false;
+    }
+    pendingCommands_.clear();
     if (renderer_) { SDL_DestroyRenderer(renderer_); renderer_ = nullptr; }
     if (surface_)  { SDL_DestroySurface(surface_);   surface_  = nullptr; }
     if (window_)   { SDL_DestroyWindow(window_);     window_   = nullptr; }
     if (!offscreen_) { SDL_Quit(); }
+}
+
+std::vector<UiCommand> SDL3Backend::consumeUiCommands() {
+    std::vector<UiCommand> out;
+    out.swap(pendingCommands_);
+    return out;
 }
 
 std::vector<InputAction> SDL3Backend::pollEvents() {
@@ -770,9 +836,19 @@ std::vector<InputAction> SDL3Backend::pollEvents() {
     if (offscreen_) return actions;
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
+        if (imguiReady_ && !offscreen_) {
+            ImGui_ImplSDL3_ProcessEvent(&ev);
+        }
         if (ev.type == SDL_EVENT_QUIT) {
             actions.push_back(InputAction::Quit);
         } else if (ev.type == SDL_EVENT_KEY_DOWN) {
+            if (ev.key.key == SDLK_TAB || ev.key.key == SDLK_H) {
+                actions.push_back(InputAction::ToggleParamPanel);
+                continue;
+            }
+            if (imguiReady_ && ImGui::GetIO().WantCaptureKeyboard && ev.key.key != SDLK_ESCAPE) {
+                continue;
+            }
             switch (ev.key.key) {
                 case SDLK_ESCAPE: actions.push_back(InputAction::Quit); break;
                 case SDLK_1:      actions.push_back(InputAction::SelectScene1); break;
@@ -894,6 +970,161 @@ void SDL3Backend::render(const FrameSnapshot& snap) {
     setColor(renderer_, {45, 59, 82, 255});
     SDL_RenderLine(renderer_, 0.0f, static_cast<float>(H - 28), static_cast<float>(W), static_cast<float>(H - 28));
     drawText(renderer_, 16.0f, static_cast<float>(H - 18), snap.footerHelp, {148, 163, 184, 255}, 1);
+
+    // Dear ImGui real-time parameter panel (docked cleanly on right side)
+    if (imguiReady_ && snap.uiPanel.visible) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(static_cast<float>(W), static_cast<float>(H));
+        io.DeltaTime = 1.0f / 60.0f;
+        ImGui_ImplSDLRenderer3_NewFrame();
+        if (!offscreen_) ImGui_ImplSDL3_NewFrame();
+        ImGui::NewFrame();
+
+        const auto& ui = snap.uiPanel;
+        const float panelW = std::min(ui.panelWidthPx, static_cast<float>(W) * 0.42f);
+        ImGui::SetNextWindowPos(ImVec2(static_cast<float>(W) - panelW, 44.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(panelW, static_cast<float>(H) - 44.0f - 28.0f), ImGuiCond_Always);
+        const ImGuiWindowFlags flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                                       ImGuiWindowFlags_NoCollapse;
+        if (ImGui::Begin(ui.title.c_str(), nullptr, flags)) {
+            // 1. Scene Selector
+            if (!ui.scenes.empty()) {
+                int currentIdx = 0;
+                for (int i = 0; i < static_cast<int>(ui.scenes.size()); ++i) {
+                    if (ui.scenes[static_cast<size_t>(i)].id == ui.activeSceneId) {
+                        currentIdx = i;
+                        break;
+                    }
+                }
+                const char* preview = ui.scenes[static_cast<size_t>(currentIdx)].name.c_str();
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::BeginCombo("##scene_combo", preview)) {
+                    for (int i = 0; i < static_cast<int>(ui.scenes.size()); ++i) {
+                        const bool isSel = (i == currentIdx);
+                        if (ImGui::Selectable(ui.scenes[static_cast<size_t>(i)].name.c_str(), isSel)) {
+                            UiCommand cmd;
+                            cmd.kind = UiCommandKind::SelectScene;
+                            cmd.intVal = ui.scenes[static_cast<size_t>(i)].id;
+                            pendingCommands_.push_back(cmd);
+                        }
+                        if (isSel) ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::EndCombo();
+                }
+            }
+
+            // 2. Simulation Transport Controls
+            const float btnW = (ImGui::GetContentRegionAvail().x - 16.0f) / 3.0f;
+            if (ImGui::Button(ui.paused ? "Resume" : "Pause", ImVec2(btnW, 0.0f))) {
+                UiCommand cmd; cmd.kind = UiCommandKind::TogglePause;
+                pendingCommands_.push_back(cmd);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Step", ImVec2(btnW, 0.0f))) {
+                UiCommand cmd; cmd.kind = UiCommandKind::SingleStep;
+                pendingCommands_.push_back(cmd);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Reset", ImVec2(btnW, 0.0f))) {
+                UiCommand cmd; cmd.kind = UiCommandKind::ResetScene;
+                pendingCommands_.push_back(cmd);
+            }
+
+            bool dbg = ui.showDebugOverlay;
+            if (ImGui::Checkbox("Physics Debug Overlay [F]", &dbg)) {
+                UiCommand cmd; cmd.kind = UiCommandKind::SetDebugOverlay; cmd.boolVal = dbg;
+                pendingCommands_.push_back(cmd);
+            }
+
+            // 3. 3D Camera Orbit Controls (if any panel is 3D)
+            bool has3D = false;
+            for (const auto& vp : snap.panels) if (vp.is3D) { has3D = true; break; }
+            if (has3D) {
+                ImGui::SeparatorText("3D Camera");
+                float yaw = ui.camYawOffset;
+                float pitch = ui.camPitchOffset;
+                ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.56f);
+                if (ImGui::SliderFloat("Yaw Offset", &yaw, -3.14f, 3.14f, "%.2f rad")) {
+                    UiCommand cmd; cmd.kind = UiCommandKind::SetCameraOffset;
+                    cmd.floatVal = yaw; cmd.floatVal2 = pitch;
+                    pendingCommands_.push_back(cmd);
+                }
+                if (ImGui::SliderFloat("Pitch Offset", &pitch, -0.80f, 0.80f, "%.2f rad")) {
+                    UiCommand cmd; cmd.kind = UiCommandKind::SetCameraOffset;
+                    cmd.floatVal = yaw; cmd.floatVal2 = pitch;
+                    pendingCommands_.push_back(cmd);
+                }
+                ImGui::PopItemWidth();
+                if (ImGui::Button("Reset Camera View", ImVec2(-1.0f, 0.0f))) {
+                    UiCommand cmd; cmd.kind = UiCommandKind::ResetCamera;
+                    pendingCommands_.push_back(cmd);
+                }
+            }
+
+            // 4. Scene-Specific Real-Time Physics Parameters
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.56f);
+            for (const auto& ctrl : ui.controls) {
+                ImGui::PushID(ctrl.id.c_str());
+                switch (ctrl.kind) {
+                    case ParamKind::SectionHeader:
+                        ImGui::Spacing();
+                        ImGui::SeparatorText(ctrl.label.c_str());
+                        break;
+                    case ParamKind::FloatSlider: {
+                        float v = ctrl.floatVal;
+                        if (ImGui::SliderFloat(ctrl.label.c_str(), &v, ctrl.floatMin, ctrl.floatMax,
+                                               ctrl.format.c_str())) {
+                            UiCommand cmd; cmd.kind = UiCommandKind::SetFloat;
+                            cmd.id = ctrl.id; cmd.floatVal = v;
+                            pendingCommands_.push_back(cmd);
+                        }
+                        break;
+                    }
+                    case ParamKind::IntSlider: {
+                        int v = ctrl.intVal;
+                        if (ImGui::SliderInt(ctrl.label.c_str(), &v, ctrl.intMin, ctrl.intMax)) {
+                            UiCommand cmd; cmd.kind = UiCommandKind::SetInt;
+                            cmd.id = ctrl.id; cmd.intVal = v;
+                            pendingCommands_.push_back(cmd);
+                        }
+                        break;
+                    }
+                    case ParamKind::Checkbox: {
+                        bool v = ctrl.boolVal;
+                        if (ImGui::Checkbox(ctrl.label.c_str(), &v)) {
+                            UiCommand cmd; cmd.kind = UiCommandKind::SetBool;
+                            cmd.id = ctrl.id; cmd.boolVal = v;
+                            pendingCommands_.push_back(cmd);
+                        }
+                        break;
+                    }
+                    case ParamKind::ActionButton:
+                        if (ImGui::Button(ctrl.label.c_str(), ImVec2(-1.0f, 0.0f))) {
+                            UiCommand cmd; cmd.kind = UiCommandKind::TriggerAction;
+                            cmd.id = ctrl.id;
+                            pendingCommands_.push_back(cmd);
+                        }
+                        break;
+                    case ParamKind::ReadOnlyMetric: {
+                        ImGui::TextUnformatted(ctrl.label.c_str());
+                        ImGui::SameLine(132.0f);
+                        ImVec4 col(ctrl.metricColor.r / 255.0f, ctrl.metricColor.g / 255.0f,
+                                   ctrl.metricColor.b / 255.0f, ctrl.metricColor.a / 255.0f);
+                        ImGui::TextColored(col, "%s", ctrl.metricText.c_str());
+                        break;
+                    }
+                }
+                if (!ctrl.tooltip.empty() && ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("%s", ctrl.tooltip.c_str());
+                }
+                ImGui::PopID();
+            }
+            ImGui::PopItemWidth();
+        }
+        ImGui::End();
+        ImGui::Render();
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer_);
+    }
 
     SDL_RenderPresent(renderer_);
 }

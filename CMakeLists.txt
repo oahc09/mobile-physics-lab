@@ -130,20 +130,46 @@ if(MPHYS_BUILD_VIS)
             target_compile_options(mphys_vis_scene PRIVATE -O2 -Wall -Wextra)
         endif()
 
-        # Layer 3: SDL3 Backend (depends ONLY on render_snapshot/backend + SDL3; NO mphys!)
+        # Dear ImGui v1.91.9b + SDL3 / SDLRenderer3 backend (ONLY for mphys_vis_sdl3; isolated with -w)
+        add_library(imgui_sdl3 STATIC
+            third_party/imgui/imgui.cpp
+            third_party/imgui/imgui_draw.cpp
+            third_party/imgui/imgui_tables.cpp
+            third_party/imgui/imgui_widgets.cpp
+            third_party/imgui/backends/imgui_impl_sdl3.cpp
+            third_party/imgui/backends/imgui_impl_sdlrenderer3.cpp
+        )
+        target_include_directories(imgui_sdl3 SYSTEM PUBLIC
+            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui
+            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui/backends
+        )
+        if(SDL3_FOUND)
+            target_link_libraries(imgui_sdl3 PUBLIC SDL3::SDL3)
+        else()
+            target_link_libraries(imgui_sdl3 PUBLIC PkgConfig::SDL3_PKG)
+        endif()
+        if(NOT MSVC)
+            target_compile_options(imgui_sdl3 PRIVATE -O2 -w)
+        endif()
+
+        # Layer 4: SDL3 + ImGui Backend (ONLY target including <SDL3/SDL.h> & <imgui.h>; ZERO mphys/cgltf!)
         add_library(mphys_vis_sdl3 STATIC vis/src/sdl3_backend.cpp)
         target_include_directories(mphys_vis_sdl3 PUBLIC
             ${CMAKE_CURRENT_SOURCE_DIR}/vis/include
             ${CMAKE_CURRENT_SOURCE_DIR}/vis/src
         )
-        if(SDL3_FOUND)
-            target_link_libraries(mphys_vis_sdl3 PRIVATE SDL3::SDL3)
-        else()
-            target_link_libraries(mphys_vis_sdl3 PRIVATE PkgConfig::SDL3_PKG)
-        endif()
+        target_link_libraries(mphys_vis_sdl3 PRIVATE imgui_sdl3)
         if(NOT MSVC)
             target_compile_options(mphys_vis_sdl3 PRIVATE -O2 -Wall -Wextra)
         endif()
+
+        # Pure-data UI parameter contract test (links ONLY mphys_vis_scene; ZERO SDL3/ImGui window!)
+        add_executable(test_ui_panel tests/test_ui_panel.cpp)
+        target_link_libraries(test_ui_panel PRIVATE mphys_vis_scene)
+        if(NOT MSVC)
+            target_compile_options(test_ui_panel PRIVATE -O2 -Wall -Wextra)
+        endif()
+        add_test(NAME test_ui_panel COMMAND test_ui_panel)
 
         # Executable wiring SceneRunner + SDL3Backend
         add_executable(physics_vis vis/src/main_vis.cpp)

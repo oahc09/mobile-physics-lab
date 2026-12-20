@@ -13,6 +13,8 @@ int main(int argc, char** argv) {
     std::string captureOut;
     std::string externalGltf;
     bool debugOverlay = false;
+    bool showPanel = true;
+    bool panelArgExplicit = false;
     int width = 1280;
     int height = 720;
 
@@ -28,12 +30,16 @@ int main(int argc, char** argv) {
             externalGltf = argv[++i];
         } else if (arg == "--debug") {
             debugOverlay = true;
+        } else if (arg == "--panel") {
+            showPanel = true; panelArgExplicit = true;
+        } else if (arg == "--no-panel") {
+            showPanel = false; panelArgExplicit = true;
         } else if (arg == "--width" && i + 1 < argc) {
             width = std::atoi(argv[++i]);
         } else if (arg == "--height" && i + 1 < argc) {
             height = std::atoi(argv[++i]);
         } else if (arg == "--help" || arg == "-h") {
-            std::cout << "Usage: physics_vis [--capture <1..13> --frames <N> --out <file.bmp>] [--gltf <model.glb>] [--debug]\n";
+            std::cout << "Usage: physics_vis [--capture <1..13> --frames <N> --out <file.bmp>] [--gltf <model.glb>] [--debug] [--panel|--no-panel]\n";
             return 0;
         }
     }
@@ -41,6 +47,8 @@ int main(int argc, char** argv) {
     mphys_vis::SceneRunner runner;
     mphys_vis::SDL3Backend backend;
     runner.setDebugOverlay(debugOverlay);
+    const bool isHeadlessCapture = (captureScene >= 1 && captureScene <= 13) || (!externalGltf.empty() && !captureOut.empty());
+    runner.setParamPanelVisible(panelArgExplicit ? showPanel : !isHeadlessCapture);
 
     // Headless offscreen capture mode (zero display server required)
     if ((captureScene >= 1 && captureScene <= 13) || (!externalGltf.empty() && !captureOut.empty())) {
@@ -102,6 +110,7 @@ int main(int argc, char** argv) {
                 case mphys_vis::InputAction::SelectScene12:      runner.selectScene(12); break;
                 case mphys_vis::InputAction::SelectScene13:      runner.selectScene(13); break;
                 case mphys_vis::InputAction::ToggleDebugOverlay: runner.toggleDebugOverlay(); break;
+                case mphys_vis::InputAction::ToggleParamPanel:   runner.toggleParamPanel(); break;
                 case mphys_vis::InputAction::TogglePause:        runner.togglePause(); break;
                 case mphys_vis::InputAction::SingleStep:         runner.step(1.0 / 60.0); break;
                 case mphys_vis::InputAction::ResetScene:         runner.reset(); break;
@@ -111,6 +120,9 @@ int main(int argc, char** argv) {
                 case mphys_vis::InputAction::CamPitchDown:       runner.adjustCamera( 0.0f, -0.08f); break;
                 default: break;
             }
+        }
+        for (const auto& cmd : backend.consumeUiCommands()) {
+            runner.applyUiCommand(cmd);
         }
         if (!runner.isPaused()) {
             runner.step(1.0 / 60.0);

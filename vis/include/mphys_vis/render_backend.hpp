@@ -24,6 +24,7 @@ enum class InputAction {
     SelectScene12,
     SelectScene13,
     ToggleDebugOverlay,
+    ToggleParamPanel,
     TogglePause,
     SingleStep,
     ResetScene,
@@ -44,6 +45,7 @@ public:
     virtual void shutdown() = 0;
 
     virtual std::vector<InputAction> pollEvents() = 0;
+    virtual std::vector<UiCommand> consumeUiCommands() = 0;
     virtual void render(const FrameSnapshot& snapshot) = 0;
     virtual bool saveBMP(const std::string& path) = 0;
 };

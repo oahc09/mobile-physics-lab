@@ -194,6 +194,49 @@ struct SceneRunner::State {
     mphys_asset::AssetModel extModel;
     mphys::AABB3D extBounds{};
     bool extLoaded = false;
+
+    // Real-time tunable parameters (pure data; driven by UiCommand, zero ImGui/SDL3 dependency)
+    struct SceneParams {
+        // Rigid / Solver (Scenes 1, 2, 4, 6, 13)
+        float gravityY = -9.81f;
+        int   solverIters = 10;
+        int   substeps = 4;
+        float avbdBeta = 10000.0f;
+        float avbdGamma = 0.99f;
+        float friction = 0.50f;
+        bool  enableSleeping = true;
+
+        // Cloth / Garment (Scenes 3, 5, 10)
+        float clothGravityY = -9.81f;
+        float clothWindX = 1.8f;
+        float clothWindZ = 3.2f;
+        int   clothSubsteps = 2;
+        bool  clothEnableLRA = true;
+        bool  clothEnableCapsule = true;
+        bool  clothEnableSelfColl = true;
+        float clothDistComp = 0.0001f;
+        float clothBendComp = 0.003f;
+
+        // SoftBody / Cosserat / Fog (Scenes 7, 11, 13)
+        float softGravityY = -9.81f;
+        int   vbdSubsteps = 4;
+        int   vbdIters = 6;
+        float vbdEdgeStiff = 340.0f;
+        float vbdVolStiff = 5200.0f;
+        float fogRefill = 0.10f;
+        float fogWakeRadius = 0.62f;
+        float cushionGlideSpeed = 2.4f;
+        float cosseratBendComp = 0.0022f;
+        float cosseratTwistComp = 0.0014f;
+        float cosseratTipTwistDeg = 120.0f;
+
+        // Fluids / Shallow Water (Scenes 8, 9, 12)
+        int   pbfIters = 4;
+        float waterDamping = 0.994f;
+        float crateDensity = 0.58f;   // buoyancy factor = 1.0 / crateDensity
+        float waterDrag = 2.4f;
+        float rippleScale = 1.45f;
+    } params;
 };
 
 SceneRunner::SceneRunner() : state_(std::make_unique<State>()) {
@@ -221,6 +264,100 @@ void SceneRunner::selectScene(int sceneId) {
     camYawOffset_ = 0.0f;
     camPitchOffset_ = 0.0f;
     reset();
+}
+
+
+void SceneRunner::applyUiCommand(const UiCommand& cmd) {
+    auto& p = state_->params;
+    switch (cmd.kind) {
+        case UiCommandKind::SelectScene:
+            if (cmd.intVal >= 1 && cmd.intVal <= 13) selectScene(cmd.intVal);
+            else if (cmd.intVal == 14 && state_->extLoaded) { sceneId_ = 14; frame_ = 0; }
+            return;
+        case UiCommandKind::TogglePause:
+            togglePause();
+            return;
+        case UiCommandKind::SingleStep:
+            step(1.0 / 60.0);
+            return;
+        case UiCommandKind::ResetScene:
+            reset();
+            return;
+        case UiCommandKind::SetDebugOverlay:
+            setDebugOverlay(cmd.boolVal);
+            return;
+        case UiCommandKind::TogglePanelVisible:
+            toggleParamPanel();
+            return;
+        case UiCommandKind::SetCameraOffset:
+            camYawOffset_ = cmd.floatVal;
+            camPitchOffset_ = std::clamp(cmd.floatVal2, -0.8f, 0.8f);
+            return;
+        case UiCommandKind::ResetCamera:
+            camYawOffset_ = 0.0f;
+            camPitchOffset_ = 0.0f;
+            return;
+        case UiCommandKind::SetFloat:
+            if (cmd.id == "rigid.gravityY")      { p.gravityY = cmd.floatVal; }
+            else if (cmd.id == "rigid.avbdBeta") { p.avbdBeta = cmd.floatVal; }
+            else if (cmd.id == "rigid.avbdGamma"){ p.avbdGamma = cmd.floatVal; }
+            else if (cmd.id == "rigid.friction") { p.friction = cmd.floatVal; }
+            else if (cmd.id == "cloth.gravityY") { p.clothGravityY = cmd.floatVal; if (sceneId_ == 10 || sceneId_ == 5) reset(); }
+            else if (cmd.id == "cloth.windX")    { p.clothWindX = cmd.floatVal; if (sceneId_ == 10 || sceneId_ == 5) reset(); }
+            else if (cmd.id == "cloth.windZ")    { p.clothWindZ = cmd.floatVal; if (sceneId_ == 10 || sceneId_ == 5) reset(); }
+            else if (cmd.id == "cloth.distComp") { p.clothDistComp = cmd.floatVal; if (sceneId_ == 10) reset(); }
+            else if (cmd.id == "cloth.bendComp") { p.clothBendComp = cmd.floatVal; if (sceneId_ == 10) reset(); }
+            else if (cmd.id == "soft.gravityY")  { p.softGravityY = cmd.floatVal; }
+            else if (cmd.id == "soft.edgeStiff") { p.vbdEdgeStiff = cmd.floatVal; if (sceneId_ == 11) reset(); }
+            else if (cmd.id == "soft.volStiff")  { p.vbdVolStiff = cmd.floatVal; if (sceneId_ == 11) reset(); }
+            else if (cmd.id == "fog.refill")     { p.fogRefill = cmd.floatVal; if (sceneId_ == 11) reset(); }
+            else if (cmd.id == "fog.wakeRadius") { p.fogWakeRadius = cmd.floatVal; }
+            else if (cmd.id == "soft.glideSpeed"){ p.cushionGlideSpeed = cmd.floatVal; }
+            else if (cmd.id == "rod.bendComp")   { p.cosseratBendComp = cmd.floatVal; if (sceneId_ == 13) reset(); }
+            else if (cmd.id == "rod.twistComp")  { p.cosseratTwistComp = cmd.floatVal; if (sceneId_ == 13) reset(); }
+            else if (cmd.id == "rod.tipTwist")   { p.cosseratTipTwistDeg = cmd.floatVal; }
+            else if (cmd.id == "water.damping")  { p.waterDamping = cmd.floatVal; if (sceneId_ == 12) reset(); }
+            else if (cmd.id == "water.density")  { p.crateDensity = cmd.floatVal; }
+            else if (cmd.id == "water.drag")     { p.waterDrag = cmd.floatVal; }
+            else if (cmd.id == "water.ripple")   { p.rippleScale = cmd.floatVal; }
+            return;
+        case UiCommandKind::SetInt:
+            if (cmd.id == "rigid.substeps")      { p.substeps = std::clamp(cmd.intVal, 1, 8); }
+            else if (cmd.id == "rigid.iters")    { p.solverIters = std::clamp(cmd.intVal, 1, 20); }
+            else if (cmd.id == "cloth.substeps") { p.clothSubsteps = std::clamp(cmd.intVal, 1, 8); if (sceneId_ == 10) reset(); }
+            else if (cmd.id == "soft.substeps")  { p.vbdSubsteps = std::clamp(cmd.intVal, 1, 8); }
+            else if (cmd.id == "soft.iters")     { p.vbdIters = std::clamp(cmd.intVal, 1, 16); }
+            else if (cmd.id == "fluid.pbfIters") { p.pbfIters = std::clamp(cmd.intVal, 1, 10); }
+            return;
+        case UiCommandKind::SetBool:
+            if (cmd.id == "rigid.sleeping")      { p.enableSleeping = cmd.boolVal; }
+            else if (cmd.id == "cloth.lra")      { p.clothEnableLRA = cmd.boolVal; if (sceneId_ == 10) reset(); }
+            else if (cmd.id == "cloth.capsule")  { p.clothEnableCapsule = cmd.boolVal; if (sceneId_ == 10) reset(); }
+            else if (cmd.id == "cloth.selfColl") { p.clothEnableSelfColl = cmd.boolVal; if (sceneId_ == 10) reset(); }
+            return;
+        case UiCommandKind::TriggerAction:
+            if (cmd.id == "btn.clothGust" && sceneId_ == 10) {
+                p.clothWindZ = (p.clothWindZ < 4.5f) ? 5.2f : 1.6f;
+                reset();
+            } else if (cmd.id == "btn.waterWave" && sceneId_ == 12 && state_->s12Ready) {
+                state_->s12Water->addDrop(20, 20, 3.2, 0.16);
+            } else if (cmd.id == "btn.waterDropCrates" && sceneId_ == 12 && state_->s12Ready) {
+                for (auto& c : state_->s12Crates) { c.pos.y += 0.55; c.vel.y = -0.8; }
+            } else if (cmd.id == "btn.wakeIsland" && sceneId_ == 13 && state_->s13Ready) {
+                if (state_->s13World->bodies().size() > 3) {
+                    state_->s13World->applyImpulse(3, {1.8, 0.6, 0.4});
+                }
+            } else if (cmd.id == "btn.wakeIsland6" && sceneId_ == 6 && state_->s6World) {
+                if (state_->s6World->bodies().size() > 2) {
+                    state_->s6World->applyImpulse(2, {2.5, 0.5, 0.0});
+                }
+            } else if (cmd.id == "btn.waveDrop9" && sceneId_ == 9 && state_->s9Swe) {
+                state_->s9Swe->addDrop(24, 24, 3.0, 0.18);
+            } else if (cmd.id == "btn.dropSoft" && (sceneId_ == 11 || sceneId_ == 7)) {
+                reset();
+            }
+            return;
+    }
 }
 
 void SceneRunner::adjustCamera(float dYaw, float dPitch) {
@@ -381,7 +518,14 @@ void SceneRunner::reset() {
         if (state_->s10Ready) {
             mphys::Cloth3DConfig cfg;
             cfg.rows = 16; cfg.cols = 16; cfg.spacing = 0.088f;
-            cfg.windX = 1.8f; cfg.windZ = 3.2f;
+            cfg.gravityY = state_->params.clothGravityY;
+            cfg.windX = state_->params.clothWindX; cfg.windZ = state_->params.clothWindZ;
+            cfg.substeps = state_->params.clothSubsteps;
+            cfg.enableLRA = state_->params.clothEnableLRA;
+            cfg.enableCapsule = state_->params.clothEnableCapsule;
+            cfg.enableSelfCollision = state_->params.clothEnableSelfColl;
+            cfg.distCompliance = state_->params.clothDistComp;
+            cfg.bendCompliance = state_->params.clothBendComp;
             cfg.substeps = 2; cfg.iterations = 3;
             cfg.enableLRA = true; cfg.lraMaxStretchRatio = 1.02f;
             cfg.enableCapsule = true;
@@ -409,14 +553,14 @@ void SceneRunner::reset() {
             mphys::Vec3 cOrig{0.5 * (box.min.x + box.max.x), box.min.y - 0.03, 0.5 * (box.min.z + box.max.z)};
             state_->s11Cage = mphys::makeTetCubeMesh(2, 2, 2, cSize, cOrig, 2.2);
             state_->s11Binding = mphys_asset::bindSurfaceToTetCage(lifted, state_->s11Cage);
-            state_->s11Soft = std::make_unique<mphys::VBDTetSoftBody>(state_->s11Cage, 340.0, 5200.0, 0.02);
+            state_->s11Soft = std::make_unique<mphys::VBDTetSoftBody>(state_->s11Cage, state_->params.vbdEdgeStiff, state_->params.vbdVolStiff, 0.02);
             state_->s11CurPos = lifted;
             state_->s11CurNrm = restMesh.normals;
 
             mphys::InteractiveFogConfig fogCfg;
             fogCfg.nx = 48; fogCfg.ny = 48; fogCfg.dx = 0.1;
             fogCfg.ambientDensity = 0.88;
-            fogCfg.refillRate = 0.10;
+            fogCfg.refillRate = state_->params.fogRefill;
             state_->s11Fog = std::make_unique<mphys::InteractiveFog2D>(fogCfg);
             state_->s11SlideX = -1.15;
         }
@@ -434,7 +578,7 @@ void SceneRunner::reset() {
             wcfg.dx = 4.76 / 40.0;
             wcfg.gravity = 9.81;
             wcfg.baseHeight = 0.42;
-            wcfg.damping = 0.994;
+            wcfg.damping = state_->params.waterDamping;
             state_->s12Water = std::make_unique<mphys::ShallowWater2D>(wcfg);
             state_->s12InitVol = state_->s12Water->totalVolume();
             state_->s12Water->addDrop(20, 20, 3.0, 0.14);
@@ -483,8 +627,8 @@ void SceneRunner::reset() {
             ccfg.massPerNode = 0.045;
             ccfg.inertiaPerSeg = 0.0022;
             ccfg.stretchCompliance = 1e-6;
-            ccfg.bendCompliance = 2.2e-3;
-            ccfg.twistCompliance = 1.4e-3;
+            ccfg.bendCompliance = state_->params.cosseratBendComp;
+            ccfg.twistCompliance = state_->params.cosseratTwistComp;
             ccfg.damping = 0.990;
             ccfg.gravityY = -9.81;
             ccfg.pinRoot = true;
@@ -559,12 +703,12 @@ void SceneRunner::step(double dt) {
         state_->s10MaxDrop = std::max(state_->s10MaxDrop, state_->s10Cloth->maxDropStretch());
         state_->s10MaxPen  = std::max(state_->s10MaxPen,  state_->s10Cloth->maxCapsulePenetration());
     } else if (sceneId_ == 11 && state_->s11Ready) {
-        state_->s11Soft->step(dt, 4, 6, -9.81);
+        state_->s11Soft->step(dt, state_->params.vbdSubsteps, state_->params.vbdIters, state_->params.softGravityY);
         mphys_asset::deformSurfaceFromTetCage(state_->s11Binding, state_->s11Cage,
                                               state_->s11Soft->positions(), state_->s11CurPos);
         // Glide cushion horizontally across fog floor to carve a vivid wake
         double prevX = state_->s11SlideX;
-        state_->s11SlideX = -1.15 + std::min(2.15, static_cast<double>(frame_) * dt * 2.4);
+        state_->s11SlideX = -1.15 + std::min(2.15, static_cast<double>(frame_) * dt * state_->params.cushionGlideSpeed);
         double vx = (state_->s11SlideX - prevX) / dt;
         double zCurve = 0.45 * std::sin(static_cast<double>(frame_) * dt * 3.5);
         for (auto& p : state_->s11CurPos) {
@@ -573,7 +717,7 @@ void SceneRunner::step(double dt) {
         }
         mphys_asset::recomputeSmoothNormals(state_->s11CurPos, state_->s11Cushion.meshes[0].indices, state_->s11CurNrm);
         // Map world [-2.4, 2.4] to fog grid [0, 4.8]
-        state_->s11Fog->addCharacterWake(state_->s11SlideX + 2.4, zCurve + 2.4, vx, 0.0, 0.62);
+        state_->s11Fog->addCharacterWake(state_->s11SlideX + 2.4, zCurve + 2.4, vx, 0.0, state_->params.fogWakeRadius);
         state_->s11Fog->step(dt);
     } else if (sceneId_ == 12 && state_->s12Ready) {
         const int nx = state_->s12Water->nx();
@@ -602,10 +746,11 @@ void SceneRunner::step(double dt) {
                     state_->s12Water->addDrop(gx, gz, 2.4, amp);
                 }
 
-                double ay = -9.81 + subFrac * 9.81 * 1.72;
+                double buoyMul = 1.0 / std::max(0.25, static_cast<double>(state_->params.crateDensity));
+                double ay = -9.81 + subFrac * 9.81 * buoyMul;
                 c.vel.y += ay * sdt;
                 if (subFrac > 0.01) {
-                    c.vel = c.vel * (1.0 - 2.4 * subFrac * sdt);
+                    c.vel = c.vel * (1.0 - static_cast<double>(state_->params.waterDrag) * subFrac * sdt);
                     c.omega = c.omega * (1.0 - 2.8 * subFrac * sdt);
                     double slopeX = (hR - hL) * 6.0;
                     double slopeZ = (hU - hD) * 6.0;
@@ -645,8 +790,8 @@ void SceneRunner::step(double dt) {
             state_->s12Water->addDrop(20 + (frame_ % 7) - 3, 20 + ((frame_ / 7) % 7) - 3, 2.2, 0.085);
         }
     } else if (sceneId_ == 13 && state_->s13Ready) {
-        state_->s13World->step(dt, 10, true, true);
-        double twistTarget = 2.1 + 0.55 * std::sin(frame_ * 0.09);
+        state_->s13World->step(dt, state_->params.solverIters, state_->params.enableSleeping, true);
+        double twistTarget = static_cast<double>(state_->params.cosseratTipTwistDeg) * (3.14159265358979323846 / 180.0) + 0.35 * std::sin(frame_ * 0.09);
         state_->s13Rod->setTipTwistPin(true, twistTarget);
         state_->s13Rod->step(dt, 4, 8);
     }
@@ -660,7 +805,7 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
     snap.frameIndex = frame_;
     snap.paused = paused_;
     snap.showDebugOverlay = showDebug_;
-    snap.footerHelp = "[1-9] Scene  [SPACE] Pause  [N] Step  [R] Reset  [WASD/Arrows] 3D Orbit  [ESC] Quit";
+    snap.footerHelp = "[1-9/0/-/=/B] Scene  [TAB/H] Params  [F] Debug  [SPACE] Pause  [N] Step  [R] Reset  [WASD] Orbit";
 
     const float headerFrac = 44.0f / static_cast<float>(height);
     const float footerFrac = 28.0f / static_cast<float>(height);
@@ -1572,7 +1717,7 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
                     size_t id = static_cast<size_t>(j * nx + i);
                     float fx = poolMin + poolSpan * (static_cast<float>(i) / static_cast<float>(nx - 1));
                     float fz = poolMin + poolSpan * (static_cast<float>(j) / static_cast<float>(ny - 1));
-                    float fy = 0.36f + static_cast<float>((hField[id] - baseH) * 1.45);
+                    float fy = 0.36f + static_cast<float>((hField[id] - baseH) * state_->params.rippleScale);
                     wPos[id] = {fx, fy, fz};
                     wm.positions[id] = {fx, fy, fz};
                     wm.uvs[id] = {static_cast<float>(i) / (nx - 1), static_cast<float>(j) / (ny - 1)};
@@ -1840,6 +1985,172 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         vp.hudLines.push_back({"VERTS    : " + std::to_string(state_->extModel.meshes[0].positions.size()) +
                                " | TRIS: " + std::to_string(state_->extModel.meshes[0].indices.size() / 3), kColSubText, 1});
         snap.panels.push_back(std::move(vp));
+    }
+
+
+    // Populate pure-data Dear ImGui parameter panel snapshot (zero ImGui/SDL3 dependency)
+    {
+        auto& ui = snap.uiPanel;
+        ui.visible = showPanel_;
+        ui.panelWidthPx = 332.0f;
+        ui.title = "Physics Parameter Panel";
+        ui.activeSceneId = sceneId_;
+        ui.paused = paused_;
+        ui.showDebugOverlay = showDebug_;
+        ui.camYawOffset = camYawOffset_;
+        ui.camPitchOffset = camPitchOffset_;
+        ui.scenes = {
+            {1,  "1. 2D 100:1 Stack (PGS/TGS/AVBD)"},
+            {2,  "2. 2D 20-Link Pendulum Chain"},
+            {3,  "3. 2D Cloth LRA + Capsule"},
+            {4,  "4. 3D 50:1 Stack (TGS vs AVBD)"},
+            {5,  "5. 3D Cloth (SoA/NEON) + Wind"},
+            {6,  "6. DynamicBVH + Island Sleeping"},
+            {7,  "7. VBD Tet SoftBody + Cosserat"},
+            {8,  "8. PBF Fluid + MLS-MPM"},
+            {9,  "9. Shallow Water + Ground Fog"},
+            {10, "10. [Biz1] Mannequin + Cape Cloth"},
+            {11, "11. [Biz2] VBD Cushion + 3D Fog"},
+            {12, "12. [Biz3] Water Basin + Crates"},
+            {13, "13. [Biz4] Islands + Cosserat Ribbon"}
+        };
+        if (state_->extLoaded) {
+            ui.scenes.push_back({14, "14. External --gltf Model"});
+        }
+
+        const auto& p = state_->params;
+        auto addHeader = [&](const std::string& id, const std::string& lbl) {
+            ParamControl c; c.id = id; c.label = lbl; c.kind = ParamKind::SectionHeader;
+            ui.controls.push_back(std::move(c));
+        };
+        auto addFloat = [&](const std::string& id, const std::string& lbl, float val, float mn, float mx, const std::string& fmtStr = "%.2f") {
+            ParamControl c; c.id = id; c.label = lbl; c.kind = ParamKind::FloatSlider;
+            c.floatVal = val; c.floatMin = mn; c.floatMax = mx; c.format = fmtStr;
+            ui.controls.push_back(std::move(c));
+        };
+        auto addInt = [&](const std::string& id, const std::string& lbl, int val, int mn, int mx) {
+            ParamControl c; c.id = id; c.label = lbl; c.kind = ParamKind::IntSlider;
+            c.intVal = val; c.intMin = mn; c.intMax = mx;
+            ui.controls.push_back(std::move(c));
+        };
+        auto addBool = [&](const std::string& id, const std::string& lbl, bool val) {
+            ParamControl c; c.id = id; c.label = lbl; c.kind = ParamKind::Checkbox;
+            c.boolVal = val;
+            ui.controls.push_back(std::move(c));
+        };
+        auto addBtn = [&](const std::string& id, const std::string& lbl) {
+            ParamControl c; c.id = id; c.label = lbl; c.kind = ParamKind::ActionButton;
+            ui.controls.push_back(std::move(c));
+        };
+        auto addMetric = [&](const std::string& id, const std::string& lbl, const std::string& txt, UiMetricColor col = {125, 211, 252, 255}) {
+            ParamControl c; c.id = id; c.label = lbl; c.kind = ParamKind::ReadOnlyMetric;
+            c.metricText = txt; c.metricColor = col;
+            ui.controls.push_back(std::move(c));
+        };
+
+        if (sceneId_ == 10) {
+            addHeader("h.cloth", "Cloth3D Garment Solver");
+            addFloat("cloth.gravityY", "Gravity Y", p.clothGravityY, -20.0f, -1.0f, "%.2f m/s2");
+            addFloat("cloth.windX", "Wind X", p.clothWindX, -6.0f, 6.0f, "%.2f");
+            addFloat("cloth.windZ", "Wind Z", p.clothWindZ, -6.0f, 6.0f, "%.2f");
+            addInt("cloth.substeps", "Substeps", p.clothSubsteps, 1, 8);
+            addFloat("cloth.distComp", "Dist Compliance", p.clothDistComp, 0.0f, 0.01f, "%.4f");
+            addFloat("cloth.bendComp", "Bend Compliance", p.clothBendComp, 0.0f, 0.02f, "%.4f");
+            addBool("cloth.lra", "LRA Anti-Stretch", p.clothEnableLRA);
+            addBool("cloth.capsule", "Torso Capsule Proxy", p.clothEnableCapsule);
+            addBool("cloth.selfColl", "Spatial-Hash Self-Coll", p.clothEnableSelfColl);
+            addBtn("btn.clothGust", "Toggle Wind Gust");
+            addHeader("h.cmet", "Live Diagnostics");
+            addMetric("m.drop", "LRA Max Drop", fmt(state_->s10MaxDrop * 100.0, 2) + " %", {74, 222, 128, 255});
+            addMetric("m.pen",  "Torso Pen", fmt(state_->s10MaxPen, 6) + " m", {74, 222, 128, 255});
+        } else if (sceneId_ == 11) {
+            addHeader("h.vbd", "VBD Tet SoftBody Cage");
+            addFloat("soft.gravityY", "Gravity Y", p.softGravityY, -20.0f, -1.0f, "%.2f m/s2");
+            addInt("soft.substeps", "VBD Substeps", p.vbdSubsteps, 1, 8);
+            addInt("soft.iters", "VBD Iterations", p.vbdIters, 1, 16);
+            addFloat("soft.edgeStiff", "Edge Stiffness", p.vbdEdgeStiff, 100.0f, 1200.0f, "%.0f");
+            addFloat("soft.volStiff", "Volume Stiffness", p.vbdVolStiff, 1000.0f, 15000.0f, "%.0f");
+            addHeader("h.fog", "3D Interactive Ground Fog");
+            addFloat("fog.refill", "Fog Refill Rate", p.fogRefill, 0.01f, 0.45f, "%.2f");
+            addFloat("fog.wakeRadius", "Wake Radius", p.fogWakeRadius, 0.20f, 1.20f, "%.2f m");
+            addFloat("soft.glideSpeed", "Glide Speed", p.cushionGlideSpeed, 0.0f, 4.0f, "%.2f m/s");
+            addBtn("btn.dropSoft", "Reset Cushion Drop");
+            if (state_->s11Ready) {
+                addHeader("h.smet", "Live Diagnostics");
+                addMetric("m.detf", "VBD min det(F)", fmt(state_->s11Soft->minTetDetF(), 3), {74, 222, 128, 255});
+                addMetric("m.vol",  "Volume Ratio", fmt(state_->s11Soft->totalVolumeRatio() * 100.0, 1) + " %", {125, 211, 252, 255});
+            }
+        } else if (sceneId_ == 12) {
+            addHeader("h.swe", "Shallow Water 2D & Buoyancy");
+            addFloat("water.damping", "Wave Damping", p.waterDamping, 0.970f, 0.999f, "%.3f");
+            addFloat("water.density", "Crate Density", p.crateDensity, 0.35f, 1.15f, "%.2f");
+            addFloat("water.drag", "Water Drag", p.waterDrag, 0.5f, 6.0f, "%.2f");
+            addFloat("water.ripple", "Ripple Height", p.rippleScale, 0.5f, 2.5f, "%.2fx");
+            addBtn("btn.waterWave", "Inject Center Wave");
+            addBtn("btn.waterDropCrates", "Drop Crates Again");
+            if (state_->s12Ready) {
+                addHeader("h.wmet", "Live Diagnostics");
+                addMetric("m.rip", "Max Ripple", fmt(state_->s12Water->maxHeightDeviation() * 100.0, 2) + " cm", {125, 211, 252, 255});
+                addMetric("m.cr",  "Buoyant Crates", std::to_string(state_->s12Crates.size()) + " active", {74, 222, 128, 255});
+            }
+        } else if (sceneId_ == 13) {
+            addHeader("h.isl", "IslandWorld3D Rigid Stack");
+            addInt("rigid.iters", "Solver Iters", p.solverIters, 2, 20);
+            addBool("rigid.sleeping", "Enable Island Sleep", p.enableSleeping);
+            addBtn("btn.wakeIsland", "Impulse Wake Island");
+            addHeader("h.rod", "Cosserat Rod Ribbon");
+            addFloat("rod.bendComp", "Bend Compliance", p.cosseratBendComp, 0.0002f, 0.015f, "%.4f");
+            addFloat("rod.twistComp", "Twist Compliance", p.cosseratTwistComp, 0.0002f, 0.015f, "%.4f");
+            addFloat("rod.tipTwist", "Tip Twist Angle", p.cosseratTipTwistDeg, -180.0f, 180.0f, "%.0f deg");
+            if (state_->s13Ready) {
+                addHeader("h.imet", "Live Diagnostics");
+                addMetric("m.slp", "Sleep / Awake", std::to_string(state_->s13World->sleepingBodyCount()) + " / " +
+                                   std::to_string(state_->s13World->awakeBodyCount()), {74, 222, 128, 255});
+                addMetric("m.qer", "Quat Norm Err", fmt(state_->s13Rod->maxQuatNormError(), 6), {125, 211, 252, 255});
+            }
+        } else if (sceneId_ == 3 || sceneId_ == 5) {
+            addHeader("h.cl", "Cloth Simulation");
+            addFloat("cloth.gravityY", "Gravity Y", p.clothGravityY, -20.0f, -1.0f, "%.2f");
+            addFloat("cloth.windX", "Wind X", p.clothWindX, -6.0f, 6.0f, "%.2f");
+            addFloat("cloth.windZ", "Wind Z", p.clothWindZ, -6.0f, 6.0f, "%.2f");
+            addBool("cloth.lra", "LRA Anti-Stretch", p.clothEnableLRA);
+            addBool("cloth.capsule", "Capsule Collision", p.clothEnableCapsule);
+        } else if (sceneId_ == 6) {
+            addHeader("h.bvh", "BVH & Island Scheduling");
+            addInt("rigid.iters", "Solver Iters", p.solverIters, 2, 20);
+            addBool("rigid.sleeping", "Island Sleeping", p.enableSleeping);
+            addBtn("btn.wakeIsland6", "Impulse Wake Island");
+        } else if (sceneId_ == 7) {
+            addHeader("h.sb", "VBD SoftBody & Cosserat");
+            addFloat("soft.gravityY", "Gravity Y", p.softGravityY, -20.0f, -1.0f, "%.2f");
+            addInt("soft.substeps", "Substeps", p.vbdSubsteps, 1, 8);
+            addInt("soft.iters", "Iterations", p.vbdIters, 1, 16);
+            addBtn("btn.dropSoft", "Reset Drop");
+        } else if (sceneId_ == 8 || sceneId_ == 9) {
+            addHeader("h.fl", "Fluid / Shallow Water / Fog");
+            addInt("fluid.pbfIters", "PBF Iters", p.pbfIters, 1, 10);
+            addFloat("water.damping", "SWE Damping", p.waterDamping, 0.96f, 0.999f, "%.3f");
+            addFloat("fog.wakeRadius", "Fog Wake Radius", p.fogWakeRadius, 0.15f, 0.85f, "%.2f m");
+            if (sceneId_ == 9) addBtn("btn.waveDrop9", "Inject Wave Drop");
+        } else {
+            addHeader("h.rb", "Rigid Solver Parameters");
+            addFloat("rigid.gravityY", "Gravity Y", p.gravityY, -20.0f, -1.0f, "%.2f");
+            addInt("rigid.substeps", "Substeps", p.substeps, 1, 8);
+            addInt("rigid.iters", "Iterations", p.solverIters, 1, 16);
+            addFloat("rigid.avbdBeta", "AVBD Beta", p.avbdBeta, 100.0f, 50000.0f, "%.0f");
+            addFloat("rigid.avbdGamma", "AVBD Gamma", p.avbdGamma, 0.50f, 1.00f, "%.2f");
+            addFloat("rigid.friction", "Friction", p.friction, 0.0f, 1.2f, "%.2f");
+        }
+
+        // Automatically shrink scene viewports to the left of the docked panel (ZERO overlap!)
+        if (ui.visible && width > 480) {
+            const float panelW = std::min(ui.panelWidthPx, static_cast<float>(width) * 0.42f);
+            const float contentScale = 1.0f - (panelW / static_cast<float>(width));
+            for (auto& vp : snap.panels) {
+                vp.normX *= contentScale;
+                vp.normW *= contentScale;
+            }
+        }
     }
 
     return snap;

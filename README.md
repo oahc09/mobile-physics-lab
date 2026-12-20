@@ -1,7 +1,7 @@
 # Mobile Physics Simulation Theory Verification (C++17)
 
 面向移动端物理仿真的 **零第三方依赖 C++17 完整理论验证、ARM NEON SIMD 向量化、2D/3D 柔体流体与解耦 SDL3 可视化工程**。  
-工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**10 套独立测试、63 项定量断言**，含 glTF 2.0 资产解析与笼变形测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
+工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**11 套独立测试、68 项定量断言**，含 glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
 
 ## 全书算法 100% 覆盖对照表
 
@@ -44,15 +44,15 @@ mobile-physics-cpp/
 │   ├── test_framework.hpp             # 零依赖 PASS/FAIL 断言与格式化工具
 │   └── verify_suites*.hpp             # 全部 9 套理论验证（56 项断言）
 ├── src/                               # [Layer 1] 核心静态库 libmphys.a 实现 + physics_verify 入口（100% 零第三方依赖）
-├── third_party/                       # cgltf.h (MIT) + stb_image.h (MIT/Public Domain)，仅 mphys_asset 私有编译
+├── third_party/                       # cgltf.h + stb_image.h (仅 mphys_asset) + ocornut/imgui v1.91.9b (仅 mphys_vis_sdl3)
 ├── asset/                             # [Layer 2] mphys_asset：.glb/.gltf 与 PNG 纹理导入、平滑法线重算、四面体笼重心坐标绑定
 │   ├── include/mphys_asset/           # gltf_loader.hpp / mesh_binding.hpp
 │   └── src/                           # gltf_loader.cpp / mesh_binding.cpp
 ├── assets/models/                     # 5 个标准 glTF 2.0 .glb 测试资产（内嵌 256×256 PNG 纹理、UV、法线）
 ├── tools/generate_glb_assets.py       # 可复现生成 5 个标准 .glb 资产的 Python 脚本
-├── tests/                             # 10 个独立 ctest 单元测试可执行文件（含 test_gltf_asset）
+├── tests/                             # 11 个独立 ctest 单元测试可执行文件（含 test_gltf_asset、test_ui_panel）
 └── vis/                               # [Layer 3 & 4] 可选 SDL3 可视化层（Android NDK 默认 OFF）
-    ├── include/mphys_vis/             # [Layer 3] 纯渲染契约：render_snapshot.hpp / render_backend.hpp / scene_runner.hpp
+    ├── include/mphys_vis/             # [Layer 3] 纯渲染与参数契约：render_snapshot.hpp / ui_panel.hpp / render_backend.hpp / scene_runner.hpp
     └── src/                           # scene_runner.cpp (无SDL3) / sdl3_backend.cpp (Z-Buffer 纹理光照光栅器，无mphys/cgltf) / main_vis.cpp
 ```
 
@@ -117,14 +117,17 @@ cmake --build build-android-arm64 -j
   [Layer 3: 渲染契约与场景适配]            vis/include/mphys_vis/ + scene_runner.cpp（无 <SDL3/SDL.h>）
                  │ 生成纯数据快照 FrameSnapshot（TextureRGBA / TexturedMeshDraw / showDebugOverlay）
                  ▼
-  [Layer 4: SDL3 3D 纹理渲染后端]          vis/src/sdl3_backend.cpp（唯一 #include <SDL3/SDL.h>，无 mphys/cgltf）
-                                           软件 Z-Buffer 透视校正纹理三角形光栅化 + 双线性采样 + Blinn-Phong 光照 + 半透明混合
+  [Layer 4: SDL3 + ImGui 渲染后端]         vis/src/sdl3_backend.cpp（唯一 #include <SDL3/SDL.h> & <imgui.h>，无 mphys/cgltf）
+                                           软件 Z-Buffer 纹理光照光栅化 + Dear ImGui v1.91.9b 实时参数调节面板（支持无头离屏渲染）
 ```
 
 ### 交互、自定义 `--gltf` 模型预览与无头截图命令
 ```bash
-# 交互模式（1-9 / 业务场景切换，F 切换调试叠加层，Space 暂停，N 单步，R 重置，WASD/方向键 3D 旋转，ESC 退出）
+# 交互模式（1-9/0/-/=/B 切场景，Tab/H 显隐 ImGui 参数面板，F 切换调试叠加层，Space 暂停，N 单步，R 重置，WASD 旋转，ESC 退出）
 ./build/physics_vis
+
+# 无头离屏导出（--panel 将右侧 Dear ImGui 实时参数面板一并渲染进截图，--no-panel 隐藏面板）
+./build/physics_vis --capture 10 --frames 55 --panel --out imgui_biz1.bmp
 
 # 直接加载任意外部 .glb / .gltf 模型（自动解码内嵌/外部纹理并居中预览）
 ./build/physics_vis --gltf assets/models/soft_cushion.glb
@@ -151,6 +154,12 @@ cmake --build build-android-arm64 -j
 | Scene 12 (Biz 3)：石砖浅水池 + 4 木箱双向浮力与涟漪 | Scene 13 (Biz 4)：多岛屿刚体堆叠休眠 + Cosserat 纹理彩带 |
 | --- | --- |
 | ![Biz 3](docs/vis/biz3_water_crates.png) | ![Biz 4](docs/vis/biz4_rigid_cosserat.png) |
+
+### Dear ImGui 实时物理参数调节面板实测预览（`Tab` / `H` 切换显隐，零遮挡右侧停靠）
+
+| Scene 10 (Biz 1) + Cloth3D 参数调节面板 | Scene 12 (Biz 3) + 浅水/浮力参数调节面板 |
+| --- | --- |
+| ![ImGui Biz 1](docs/vis/imgui_biz1_cloth.png) | ![ImGui Biz 3](docs/vis/imgui_biz3_water.png) |
 
 ### 9 大基础算法对照场景（Scene 1–9）
 

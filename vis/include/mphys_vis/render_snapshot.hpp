@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include "mphys_vis/ui_panel.hpp"
 #include <vector>
 
 namespace mphys_vis {
@@ -188,6 +189,7 @@ struct FrameSnapshot {
     bool showDebugOverlay = false;
     std::vector<TextureRGBA> textures;
     std::vector<ViewportPanel> panels;
+    UiPanelSnapshot uiPanel;
 };
 
 } // namespace mphys_vis

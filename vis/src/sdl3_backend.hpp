@@ -21,6 +21,7 @@ public:
     void shutdown() override;
 
     std::vector<InputAction> pollEvents() override;
+    std::vector<UiCommand> consumeUiCommands() override;
     void render(const FrameSnapshot& snapshot) override;
     bool saveBMP(const std::string& path) override;
 
@@ -31,6 +32,8 @@ private:
     int width_ = 1280;
     int height_ = 720;
     bool offscreen_ = false;
+    bool imguiReady_ = false;
+    std::vector<UiCommand> pendingCommands_;
 };
 
 } // namespace mphys_vis

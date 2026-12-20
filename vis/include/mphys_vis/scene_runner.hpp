@@ -21,6 +21,10 @@ public:
     void adjustCamera(float dYaw, float dPitch);
     void togglePause() { paused_ = !paused_; }
     void toggleDebugOverlay() { showDebug_ = !showDebug_; }
+    void toggleParamPanel() { showPanel_ = !showPanel_; }
+    void setParamPanelVisible(bool on) { showPanel_ = on; }
+    bool isParamPanelVisible() const { return showPanel_; }
+    void applyUiCommand(const UiCommand& cmd);
     void setDebugOverlay(bool on) { showDebug_ = on; }
     bool isPaused() const { return paused_; }
     bool showDebugOverlay() const { return showDebug_; }
@@ -36,6 +40,7 @@ private:
     int frame_ = 0;
     bool paused_ = false;
     bool showDebug_ = false;
+    bool showPanel_ = true;
     float camYawOffset_ = 0.0f;
     float camPitchOffset_ = 0.0f;
 };
