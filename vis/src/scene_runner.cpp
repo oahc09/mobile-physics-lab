@@ -15,6 +15,10 @@
 #include "mphys_asset/gltf_loader.hpp"
 #include "mphys_asset/mesh_binding.hpp"
 
+#ifndef MPHYS_ASSETS_DIR
+#define MPHYS_ASSETS_DIR "assets/models"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -139,6 +143,27 @@ struct SceneRunner::State {
     std::unique_ptr<mphys::InteractiveFog2D> s9Fog;
     double s9CharX = 0.8, s9CharY = 2.4;
     double s9CharVx = 0.0, s9CharVy = 0.0;
+
+    // Scene 10: Business 1 — Character Mannequin + Textured Brocade Cape (Cloth3D)
+    mphys_asset::AssetModel s10Mannequin;
+    mphys_asset::AssetModel s10Cape;
+    std::unique_ptr<mphys::Cloth3DSim> s10Cloth;
+    mphys::Capsule3Df s10TorsoCap{0.0f, 0.72f, -0.14f, 0.0f, 1.40f, -0.14f, 0.25f};
+    double s10MaxDrop = 0.0;
+    double s10MaxPen  = 0.0;
+    bool s10Ready = false;
+
+    // Scene 11: Business 2 — Textured VBD Tet Cushion + 3D Interactive Ground Fog
+    mphys_asset::AssetModel s11Cushion;
+    mphys_asset::AssetModel s11Stone;
+    mphys::TetMesh3D s11Cage;
+    mphys_asset::TetCageBinding s11Binding;
+    std::unique_ptr<mphys::VBDTetSoftBody> s11Soft;
+    std::vector<mphys_asset::Vec3f> s11CurPos;
+    std::vector<mphys_asset::Vec3f> s11CurNrm;
+    std::unique_ptr<mphys::InteractiveFog2D> s11Fog;
+    double s11SlideX = -0.9;
+    bool s11Ready = false;
 
     // Scene 14: External --gltf model preview
     mphys_asset::AssetModel extModel;
@@ -321,6 +346,56 @@ void SceneRunner::reset() {
         state_->s9CharX = 0.7; state_->s9CharY = 2.4;
         state_->s9CharVx = 0.0; state_->s9CharVy = 0.0;
     }
+
+    // Scene 10: Mannequin + Textured Fabric Cape
+    {
+        const std::string base = std::string(MPHYS_ASSETS_DIR) + "/";
+        bool okM = mphys_asset::loadGltfModel(base + "mannequin_torso.glb", state_->s10Mannequin);
+        bool okC = mphys_asset::loadGltfModel(base + "fabric_cape.glb", state_->s10Cape);
+        state_->s10Ready = (okM && okC);
+        if (state_->s10Ready) {
+            mphys::Cloth3DConfig cfg;
+            cfg.rows = 16; cfg.cols = 16; cfg.spacing = 0.088f;
+            cfg.windX = 1.8f; cfg.windZ = 3.2f;
+            cfg.substeps = 2; cfg.iterations = 3;
+            cfg.enableLRA = true; cfg.lraMaxStretchRatio = 1.02f;
+            cfg.enableCapsule = true;
+            cfg.enableSelfCollision = true; cfg.selfThickness = 0.035f;
+            cfg.useNeon = true;
+            state_->s10Cloth = std::make_unique<mphys::Cloth3DSim>(cfg, state_->s10TorsoCap);
+            state_->s10MaxDrop = 0.0;
+            state_->s10MaxPen  = 0.0;
+        }
+    }
+
+    // Scene 11: Textured Soft Cushion (VBD Tet Cage) + 3D Interactive Ground Fog
+    {
+        const std::string base = std::string(MPHYS_ASSETS_DIR) + "/";
+        bool okCu = mphys_asset::loadGltfModel(base + "soft_cushion.glb", state_->s11Cushion);
+        bool okSt = mphys_asset::loadGltfModel(base + "stone_basin.glb", state_->s11Stone);
+        state_->s11Ready = (okCu && okSt);
+        if (state_->s11Ready) {
+            const auto& restMesh = state_->s11Cushion.meshes[0];
+            // Lift cushion rest pose to y = 0.95 for dramatic drop & squash onto stone floor
+            std::vector<mphys_asset::Vec3f> lifted = restMesh.positions;
+            for (auto& p : lifted) { p.y += 0.72f; }
+            mphys::AABB3D box = mphys_asset::computeLocalAABB(lifted);
+            double cSize = std::max({box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z}) * 1.08;
+            mphys::Vec3 cOrig{0.5 * (box.min.x + box.max.x), box.min.y - 0.03, 0.5 * (box.min.z + box.max.z)};
+            state_->s11Cage = mphys::makeTetCubeMesh(2, 2, 2, cSize, cOrig, 2.2);
+            state_->s11Binding = mphys_asset::bindSurfaceToTetCage(lifted, state_->s11Cage);
+            state_->s11Soft = std::make_unique<mphys::VBDTetSoftBody>(state_->s11Cage, 340.0, 5200.0, 0.02);
+            state_->s11CurPos = lifted;
+            state_->s11CurNrm = restMesh.normals;
+
+            mphys::InteractiveFogConfig fogCfg;
+            fogCfg.nx = 48; fogCfg.ny = 48; fogCfg.dx = 0.1;
+            fogCfg.ambientDensity = 0.88;
+            fogCfg.refillRate = 0.10;
+            state_->s11Fog = std::make_unique<mphys::InteractiveFog2D>(fogCfg);
+            state_->s11SlideX = -1.15;
+        }
+    }
 }
 
 void SceneRunner::step(double dt) {
@@ -380,6 +455,27 @@ void SceneRunner::step(double dt) {
         state_->s9CharY = ny;
         state_->s9Fog->addCharacterWake(nx, ny, state_->s9CharVx, state_->s9CharVy, 0.42);
         state_->s9Fog->step(dt);
+    } else if (sceneId_ == 10 && state_->s10Ready) {
+        state_->s10Cloth->step(static_cast<float>(dt));
+        state_->s10MaxDrop = std::max(state_->s10MaxDrop, state_->s10Cloth->maxDropStretch());
+        state_->s10MaxPen  = std::max(state_->s10MaxPen,  state_->s10Cloth->maxCapsulePenetration());
+    } else if (sceneId_ == 11 && state_->s11Ready) {
+        state_->s11Soft->step(dt, 4, 6, -9.81);
+        mphys_asset::deformSurfaceFromTetCage(state_->s11Binding, state_->s11Cage,
+                                              state_->s11Soft->positions(), state_->s11CurPos);
+        // Glide cushion horizontally across fog floor to carve a vivid wake
+        double prevX = state_->s11SlideX;
+        state_->s11SlideX = -1.15 + std::min(2.15, static_cast<double>(frame_) * dt * 2.4);
+        double vx = (state_->s11SlideX - prevX) / dt;
+        double zCurve = 0.45 * std::sin(static_cast<double>(frame_) * dt * 3.5);
+        for (auto& p : state_->s11CurPos) {
+            p.x += static_cast<float>(state_->s11SlideX);
+            p.z += static_cast<float>(zCurve);
+        }
+        mphys_asset::recomputeSmoothNormals(state_->s11CurPos, state_->s11Cushion.meshes[0].indices, state_->s11CurNrm);
+        // Map world [-2.4, 2.4] to fog grid [0, 4.8]
+        state_->s11Fog->addCharacterWake(state_->s11SlideX + 2.4, zCurve + 2.4, vx, 0.0, 0.62);
+        state_->s11Fog->step(dt);
     }
 }
 
@@ -1000,6 +1096,215 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             vp.hudLines.push_back({"MIN RHO  : " + fmt(state_->s9Fog->minDensity(), 4) + " (>= 0 SAFE)", kColSubText, 1});
             snap.panels.push_back(std::move(vp));
         }
+
+    } else if (sceneId_ == 10 && state_->s10Ready) {
+        snap.headerTitle = "SCENE 10 [BIZ 1]: GLTF MANNEQUIN + BROCADE CAPE (CLOTH3D + LRA + CAPSULE)  FRAME " + std::to_string(frame_);
+        // Push textures: 0 = mannequin linen, 1 = royal brocade cape
+        const auto& mTex = state_->s10Mannequin.textures[0];
+        const auto& cTex = state_->s10Cape.textures[0];
+        snap.textures.push_back({mTex.width, mTex.height, mTex.rgba});
+        snap.textures.push_back({cTex.width, cTex.height, cTex.rgba});
+
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "Character Garment Physics (StrayCloth / MagicaCloth 2 Style) [F=Debug]";
+        vp.is3D = true;
+        vp.drawGroundGrid3D = false;
+        vp.groundY = 0.0f;
+        vp.cam3D.target = {0.0f, 0.98f, 0.12f};
+        vp.cam3D.distance = 2.65f;
+        vp.cam3D.yawRad = 1.85f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.18f + camPitchOffset_;
+
+        // Studio floor disc/quad
+        {
+            TexturedMeshDraw fl;
+            float s = 2.2f;
+            fl.positions = {{-s, 0.0f, -s}, {s, 0.0f, -s}, {s, 0.0f, s}, {-s, 0.0f, s}};
+            fl.normals   = {{0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}};
+            fl.uvs       = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+            fl.indices   = {0, 2, 1, 0, 3, 2};
+            fl.textureId = -1;
+            fl.tint = {76, 88, 108, 255};
+            fl.specStrength = 0.12f;
+            vp.texturedMeshes.push_back(std::move(fl));
+        }
+
+        // 1. Mannequin torso shifted slightly to z = -0.14 so cape collar drapes off shoulders
+        {
+            const auto& m = state_->s10Mannequin.meshes[0];
+            TexturedMeshDraw draw;
+            draw.positions.reserve(m.positions.size());
+            draw.normals.reserve(m.normals.size());
+            draw.uvs.reserve(m.uvs.size());
+            for (const auto& p : m.positions) draw.positions.push_back({p.x, p.y, p.z - 0.14f});
+            for (const auto& n : m.normals)   draw.normals.push_back({n.x, n.y, n.z});
+            for (const auto& u : m.uvs)       draw.uvs.push_back({u.u, u.v});
+            draw.indices = m.indices;
+            draw.textureId = 0;
+            draw.shininess = 32.0f;
+            draw.specStrength = 0.22f;
+            vp.texturedMeshes.push_back(std::move(draw));
+        }
+
+        // 2. Dynamically deformed royal brocade cape driven by Cloth3DSim + smooth normals
+        {
+            const auto& p = state_->s10Cloth->particles();
+            const auto& m = state_->s10Cape.meshes[0];
+            std::vector<mphys_asset::Vec3f> curPos(m.positions.size());
+            for (size_t i = 0; i < curPos.size() && i < static_cast<size_t>(p.count); ++i) {
+                curPos[i] = {p.px[i], p.py[i] - 0.12f, p.pz[i]};
+            }
+            std::vector<mphys_asset::Vec3f> curNrm;
+            mphys_asset::recomputeSmoothNormals(curPos, m.indices, curNrm);
+
+            TexturedMeshDraw draw;
+            draw.positions.reserve(curPos.size());
+            draw.normals.reserve(curNrm.size());
+            draw.uvs.reserve(m.uvs.size());
+            for (const auto& v : curPos) draw.positions.push_back({v.x, v.y, v.z});
+            for (const auto& n : curNrm) draw.normals.push_back({n.x, n.y, n.z});
+            for (const auto& u : m.uvs)  draw.uvs.push_back({u.u, u.v});
+            draw.indices = m.indices;
+            draw.textureId = 1;
+            draw.doubleSided = true;
+            draw.shininess = 18.0f;
+            draw.specStrength = 0.20f;
+            vp.texturedMeshes.push_back(std::move(draw));
+
+            if (showDebug_) {
+                vp.capsules3D.push_back({
+                    {state_->s10TorsoCap.ax, state_->s10TorsoCap.ay, state_->s10TorsoCap.az},
+                    {state_->s10TorsoCap.bx, state_->s10TorsoCap.by, state_->s10TorsoCap.bz},
+                    state_->s10TorsoCap.radius,
+                    {168, 85, 247, 140}, {233, 213, 255, 255}
+                });
+                const int rows = state_->s10Cloth->config().rows;
+                const int cols = state_->s10Cloth->config().cols;
+                for (int r = 0; r < rows; ++r) {
+                    for (int c = 0; c < cols; ++c) {
+                        int id = r * cols + c;
+                        Float3 a{curPos[id].x, curPos[id].y, curPos[id].z};
+                        if (c + 1 < cols) {
+                            int id2 = r * cols + c + 1;
+                            vp.lines3D.push_back({a, {curPos[id2].x, curPos[id2].y, curPos[id2].z}, {56, 189, 248, 220}});
+                        }
+                        if (r + 1 < rows) {
+                            int id2 = (r + 1) * cols + c;
+                            vp.lines3D.push_back({a, {curPos[id2].x, curPos[id2].y, curPos[id2].z}, {56, 189, 248, 220}});
+                        }
+                    }
+                }
+            }
+        }
+
+        vp.badge = (state_->s10MaxPen < 1e-4) ? "ZERO CLIPPING" : "CLIPPING";
+        vp.badgeColor = (state_->s10MaxPen < 1e-4) ? kColGreen : kColRed;
+        vp.hudLines.push_back({"ASSETS       : mannequin_torso.glb + fabric_cape.glb", kColText, 1});
+        vp.hudLines.push_back({"LRA MAX DROP : " + fmt(state_->s10MaxDrop * 100.0, 2) + " % (CAP 2.0%)", kColGreen, 1});
+        vp.hudLines.push_back({"TORSO PEN    : " + fmt(state_->s10MaxPen, 6) + " m (CAPSULE PROXY)", kColGreen, 1});
+        vp.hudLines.push_back({"SELF-COLL    : SPATIAL HASH ON | [F] DEBUG OVERLAY", kColSubText, 1});
+        snap.panels.push_back(std::move(vp));
+
+    } else if (sceneId_ == 11 && state_->s11Ready) {
+        snap.headerTitle = "SCENE 11 [BIZ 2]: GLTF SOFT CUSHION (VBD TET CAGE) + INTERACTIVE GROUND FOG  FRAME " + std::to_string(frame_);
+        // Textures: 0 = quilted cushion, 1 = stone courtyard, 2 = live InteractiveFog2D RGBA texture
+        const auto& cuTex = state_->s11Cushion.textures[0];
+        const auto& stTex = state_->s11Stone.textures[0];
+        snap.textures.push_back({cuTex.width, cuTex.height, cuTex.rgba});
+        snap.textures.push_back({stTex.width, stTex.height, stTex.rgba});
+
+        TextureRGBA fogTex;
+        fogTex.width = state_->s11Fog->nx();
+        fogTex.height = state_->s11Fog->ny();
+        fogTex.rgba.resize(static_cast<size_t>(fogTex.width * fogTex.height * 4));
+        const auto& rho = state_->s11Fog->density();
+        for (size_t i = 0; i < rho.size(); ++i) {
+            double u = std::max(0.0, std::min(1.0, rho[i]));
+            fogTex.rgba[i * 4 + 0] = 205;
+            fogTex.rgba[i * 4 + 1] = 224;
+            fogTex.rgba[i * 4 + 2] = 238;
+            fogTex.rgba[i * 4 + 3] = static_cast<uint8_t>(u * 215.0);
+        }
+        snap.textures.push_back(std::move(fogTex));
+
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "Soft Body Cage Skinning + Ground Fog Wake [F=Tet Cage Wire]";
+        vp.is3D = true;
+        vp.drawGroundGrid3D = false;
+        vp.groundY = 0.0f;
+        vp.cam3D.target = {0.0f, 0.35f, 0.0f};
+        vp.cam3D.distance = 3.85f;
+        vp.cam3D.yawRad = 0.55f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.48f + camPitchOffset_;
+
+        // 1. Stone courtyard floor
+        {
+            TexturedMeshDraw fl;
+            float s = 2.4f;
+            fl.positions = {{-s, 0.0f, -s}, {s, 0.0f, -s}, {s, 0.0f, s}, {-s, 0.0f, s}};
+            fl.normals   = {{0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}};
+            fl.uvs       = {{0, 0}, {3.0f, 0}, {3.0f, 3.0f}, {0, 3.0f}};
+            fl.indices   = {0, 2, 1, 0, 3, 2};
+            fl.textureId = 1;
+            fl.tint = {190, 200, 210, 255};
+            fl.specStrength = 0.10f;
+            vp.texturedMeshes.push_back(std::move(fl));
+        }
+
+        // 2. Deformed quilted cushion (barycentric cage skinning)
+        {
+            const auto& m = state_->s11Cushion.meshes[0];
+            TexturedMeshDraw draw;
+            draw.positions.reserve(state_->s11CurPos.size());
+            draw.normals.reserve(state_->s11CurNrm.size());
+            draw.uvs.reserve(m.uvs.size());
+            for (const auto& p : state_->s11CurPos) draw.positions.push_back({p.x, p.y, p.z});
+            for (const auto& n : state_->s11CurNrm) draw.normals.push_back({n.x, n.y, n.z});
+            for (const auto& u : m.uvs)             draw.uvs.push_back({u.u, u.v});
+            draw.indices = m.indices;
+            draw.textureId = 0;
+            draw.shininess = 20.0f;
+            draw.specStrength = 0.22f;
+            vp.texturedMeshes.push_back(std::move(draw));
+        }
+
+        // 3. Translucent 3D Interactive Ground Fog plane hovering above floor
+        {
+            TexturedMeshDraw fg;
+            float s = 2.4f;
+            fg.positions = {{-s, 0.11f, -s}, {s, 0.11f, -s}, {s, 0.11f, s}, {-s, 0.11f, s}};
+            fg.normals   = {{0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}};
+            fg.uvs       = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+            fg.indices   = {0, 2, 1, 0, 3, 2};
+            fg.textureId = 2;
+            fg.alphaBlend = true;
+            fg.doubleSided = true;
+            fg.specStrength = 0.05f;
+            vp.texturedMeshes.push_back(std::move(fg));
+        }
+
+        if (showDebug_) {
+            double zCurve = 0.45 * std::sin(static_cast<double>(frame_) * (1.0 / 60.0) * 3.5);
+            const auto& tp = state_->s11Soft->positions();
+            for (const auto& e : state_->s11Cage.edges) {
+                Float3 a{static_cast<float>(tp[e.a].x + state_->s11SlideX), static_cast<float>(tp[e.a].y), static_cast<float>(tp[e.a].z + zCurve)};
+                Float3 b{static_cast<float>(tp[e.b].x + state_->s11SlideX), static_cast<float>(tp[e.b].y), static_cast<float>(tp[e.b].z + zCurve)};
+                vp.lines3D.push_back({a, b, {250, 204, 21, 220}});
+            }
+        }
+
+        double wakeRho = state_->s11Fog->sampleDensity(state_->s11SlideX + 2.1, 2.4);
+        vp.badge = "CAGE + FOG WAKE";
+        vp.badgeColor = kColGreen;
+        vp.hudLines.push_back({"ASSET        : soft_cushion.glb (BARYCENTRIC CAGE)", kColText, 1});
+        vp.hudLines.push_back({"VBD MIN DETF : " + fmt(state_->s11Soft->minTetDetF(), 3) +
+                               " | VOL: " + fmt(state_->s11Soft->totalVolumeRatio() * 100.0, 1) + "%", kColGreen, 1});
+        vp.hudLines.push_back({"FOG WAKE RHO : " + fmt(wakeRho, 3) + " vs AMBIENT 0.880", kColBodyLine, 1});
+        vp.hudLines.push_back({"DEBUG        : PRESS [F] FOR TET CAGE WIREFRAME", kColSubText, 1});
+        snap.panels.push_back(std::move(vp));
+
     } else if (sceneId_ == 14 && state_->extLoaded) {
         snap.headerTitle = "EXTERNAL GLTF PREVIEW: " + state_->extModel.sourcePath + "  FRAME " + std::to_string(frame_);
         for (const auto& t : state_->extModel.textures) {
