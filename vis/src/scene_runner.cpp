@@ -12,6 +12,8 @@
 #include "mphys/scheduling.hpp"
 #include "mphys/shallow_water.hpp"
 #include "mphys/softbody.hpp"
+#include "mphys_asset/gltf_loader.hpp"
+#include "mphys_asset/mesh_binding.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -137,6 +139,11 @@ struct SceneRunner::State {
     std::unique_ptr<mphys::InteractiveFog2D> s9Fog;
     double s9CharX = 0.8, s9CharY = 2.4;
     double s9CharVx = 0.0, s9CharVy = 0.0;
+
+    // Scene 14: External --gltf model preview
+    mphys_asset::AssetModel extModel;
+    mphys::AABB3D extBounds{};
+    bool extLoaded = false;
 };
 
 SceneRunner::SceneRunner() : state_(std::make_unique<State>()) {
@@ -145,8 +152,22 @@ SceneRunner::SceneRunner() : state_(std::make_unique<State>()) {
 
 SceneRunner::~SceneRunner() = default;
 
+bool SceneRunner::loadExternalGltf(const std::string& gltfPath) {
+    std::string err;
+    if (!mphys_asset::loadGltfModel(gltfPath, state_->extModel, &err)) {
+        return false;
+    }
+    state_->extBounds = mphys_asset::computeLocalAABB(state_->extModel.meshes[0].positions);
+    state_->extLoaded = true;
+    sceneId_ = 14;
+    frame_ = 0;
+    camYawOffset_ = 0.0f;
+    camPitchOffset_ = 0.0f;
+    return true;
+}
+
 void SceneRunner::selectScene(int sceneId) {
-    sceneId_ = std::max(1, std::min(9, sceneId));
+    sceneId_ = std::max(1, std::min(14, sceneId));
     camYawOffset_ = 0.0f;
     camPitchOffset_ = 0.0f;
     reset();
@@ -369,6 +390,7 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
     snap.sceneId = sceneId_;
     snap.frameIndex = frame_;
     snap.paused = paused_;
+    snap.showDebugOverlay = showDebug_;
     snap.footerHelp = "[1-9] Scene  [SPACE] Pause  [N] Step  [R] Reset  [WASD/Arrows] 3D Orbit  [ESC] Quit";
 
     const float headerFrac = 44.0f / static_cast<float>(height);
@@ -978,6 +1000,61 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             vp.hudLines.push_back({"MIN RHO  : " + fmt(state_->s9Fog->minDensity(), 4) + " (>= 0 SAFE)", kColSubText, 1});
             snap.panels.push_back(std::move(vp));
         }
+    } else if (sceneId_ == 14 && state_->extLoaded) {
+        snap.headerTitle = "EXTERNAL GLTF PREVIEW: " + state_->extModel.sourcePath + "  FRAME " + std::to_string(frame_);
+        for (const auto& t : state_->extModel.textures) {
+            snap.textures.push_back({t.width, t.height, t.rgba});
+        }
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "glTF 2.0 Textured Z-Buffer Preview (Press F for Bounds)";
+        vp.is3D = true;
+        mphys::Vec3 center = (state_->extBounds.min + state_->extBounds.max) * 0.5;
+        mphys::Vec3 ext = (state_->extBounds.max - state_->extBounds.min) * 0.5;
+        float radius = static_cast<float>(std::max({ext.x, ext.y, ext.z, 0.3}));
+        vp.groundY = static_cast<float>(state_->extBounds.min.y);
+        vp.cam3D.target = {static_cast<float>(center.x), static_cast<float>(center.y), static_cast<float>(center.z)};
+        vp.cam3D.distance = radius * 3.4f;
+        vp.cam3D.yawRad = 0.55f + static_cast<float>(frame_) * 0.015f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.32f + camPitchOffset_;
+
+        for (const auto& m : state_->extModel.meshes) {
+            TexturedMeshDraw draw;
+            draw.positions.reserve(m.positions.size());
+            draw.normals.reserve(m.normals.size());
+            draw.uvs.reserve(m.uvs.size());
+            for (const auto& p : m.positions) draw.positions.push_back({p.x, p.y, p.z});
+            for (const auto& n : m.normals)   draw.normals.push_back({n.x, n.y, n.z});
+            for (const auto& uv : m.uvs)      draw.uvs.push_back({uv.u, uv.v});
+            draw.indices = m.indices;
+            draw.textureId = m.baseColorTexIdx;
+            draw.tint = {
+                static_cast<uint8_t>(m.baseColorFactor[0] * 255.0f),
+                static_cast<uint8_t>(m.baseColorFactor[1] * 255.0f),
+                static_cast<uint8_t>(m.baseColorFactor[2] * 255.0f),
+                static_cast<uint8_t>(m.baseColorFactor[3] * 255.0f)
+            };
+            draw.doubleSided = m.doubleSided;
+            vp.texturedMeshes.push_back(std::move(draw));
+        }
+
+        if (showDebug_) {
+            Box3DItem aabb;
+            aabb.center = vp.cam3D.target;
+            aabb.halfExtents = {static_cast<float>(ext.x), static_cast<float>(ext.y), static_cast<float>(ext.z)};
+            aabb.rot = {1.0f, 0.0f, 0.0f, 0.0f};
+            aabb.fill = {0, 0, 0, 0};
+            aabb.wire = {56, 189, 248, 220};
+            vp.boxes3D.push_back(aabb);
+        }
+
+        vp.badge = "GLTF 2.0 LOADED";
+        vp.badgeColor = kColGreen;
+        vp.hudLines.push_back({"MESHES   : " + std::to_string(state_->extModel.meshes.size()) +
+                               " | TEXTURES: " + std::to_string(state_->extModel.textures.size()), kColText, 1});
+        vp.hudLines.push_back({"VERTS    : " + std::to_string(state_->extModel.meshes[0].positions.size()) +
+                               " | TRIS: " + std::to_string(state_->extModel.meshes[0].indices.size() / 3), kColSubText, 1});
+        snap.panels.push_back(std::move(vp));
     }
 
     return snap;

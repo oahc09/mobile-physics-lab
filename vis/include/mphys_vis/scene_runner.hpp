@@ -2,23 +2,28 @@
 
 #include "mphys_vis/render_snapshot.hpp"
 #include <memory>
+#include <string>
 
 namespace mphys_vis {
 
-// Scene Adapter Layer: owns & steps mphys simulations and extracts read-only FrameSnapshots.
-// Has ZERO dependency on SDL3 or any rendering backend.
+// Scene Adapter Layer: owns & steps mphys simulations + mphys_asset bindings and extracts
+// read-only FrameSnapshots. Has ZERO dependency on SDL3 or any rendering backend.
 class SceneRunner {
 public:
     SceneRunner();
     ~SceneRunner();
 
-    void selectScene(int sceneId); // 1..5
+    void selectScene(int sceneId); // 1..13 (10..13 = glTF textured business scenes)
+    bool loadExternalGltf(const std::string& gltfPath); // Scene 14: external .glb/.gltf preview + physics
     void reset();
     void step(double dt = 1.0 / 60.0);
 
     void adjustCamera(float dYaw, float dPitch);
     void togglePause() { paused_ = !paused_; }
+    void toggleDebugOverlay() { showDebug_ = !showDebug_; }
+    void setDebugOverlay(bool on) { showDebug_ = on; }
     bool isPaused() const { return paused_; }
+    bool showDebugOverlay() const { return showDebug_; }
     int currentScene() const { return sceneId_; }
     int frameIndex() const { return frame_; }
 
@@ -30,6 +35,7 @@ private:
     int sceneId_ = 1;
     int frame_ = 0;
     bool paused_ = false;
+    bool showDebug_ = false;
     float camYawOffset_ = 0.0f;
     float camPitchOffset_ = 0.0f;
 };

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(mobile_physics_cpp VERSION 1.5.0 LANGUAGES CXX)
+project(mobile_physics_cpp VERSION 2.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -58,6 +58,26 @@ if(NOT MSVC)
     target_compile_options(physics_verify PRIVATE -O2 -Wall -Wextra)
 endif()
 
+# ============================================================================
+# Layer 2: glTF/GLB Asset & Physics-Mesh Binding Layer (ONLY layer using cgltf/stb_image)
+# ============================================================================
+add_library(mphys_asset STATIC
+    asset/src/gltf_loader.cpp
+    asset/src/mesh_binding.cpp
+)
+target_include_directories(mphys_asset PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/asset/include
+)
+target_include_directories(mphys_asset SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
+target_link_libraries(mphys_asset PUBLIC mphys)
+if(MSVC)
+    target_compile_options(mphys_asset PRIVATE /O2 /W4)
+else()
+    target_compile_options(mphys_asset PRIVATE -O2 -Wall -Wextra)
+endif()
+
 # CTest unit & theory verification suites
 enable_testing()
 
@@ -80,6 +100,14 @@ add_mphys_test(test_broadphase_sched  tests/test_broadphase_sched.cpp)
 add_mphys_test(test_softbody_cosserat tests/test_softbody_cosserat.cpp)
 add_mphys_test(test_fluids_mpm        tests/test_fluids_mpm.cpp)
 
+add_executable(test_gltf_asset tests/test_gltf_asset.cpp)
+target_link_libraries(test_gltf_asset PRIVATE mphys_asset mphys)
+target_compile_definitions(test_gltf_asset PRIVATE MPHYS_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/models")
+if(NOT MSVC)
+    target_compile_options(test_gltf_asset PRIVATE -O2 -Wall -Wextra)
+endif()
+add_test(NAME test_gltf_asset COMMAND test_gltf_asset)
+
 # ============================================================================
 # Layer 2 & 3: Decoupled Scene Adapter + Optional SDL3 Rendering Backend
 # ============================================================================
@@ -96,7 +124,8 @@ if(MPHYS_BUILD_VIS)
         # Layer 2: Scene Adapter (depends on mphys + render_snapshot; NO SDL3!)
         add_library(mphys_vis_scene STATIC vis/src/scene_runner.cpp)
         target_include_directories(mphys_vis_scene PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vis/include)
-        target_link_libraries(mphys_vis_scene PUBLIC mphys)
+        target_link_libraries(mphys_vis_scene PUBLIC mphys mphys_asset)
+        target_compile_definitions(mphys_vis_scene PRIVATE MPHYS_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/models")
         if(NOT MSVC)
             target_compile_options(mphys_vis_scene PRIVATE -O2 -Wall -Wextra)
         endif()

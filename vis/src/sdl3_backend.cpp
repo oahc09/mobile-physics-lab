@@ -277,7 +277,228 @@ void renderPanel2D(SDL_Renderer* r, const ViewportPanel& vp, const SDL_Rect& rec
     }
 }
 
-void renderPanel3D(SDL_Renderer* r, const ViewportPanel& vp, const SDL_Rect& rect) {
+
+inline float clamp01(float x) { return (x < 0.0f) ? 0.0f : ((x > 1.0f) ? 1.0f : x); }
+
+void sampleTextureBilinear(const TextureRGBA& tex, float u, float v, float outRGBA[4]) {
+    if (tex.width <= 0 || tex.height <= 0 || tex.rgba.empty()) {
+        outRGBA[0] = outRGBA[1] = outRGBA[2] = outRGBA[3] = 1.0f;
+        return;
+    }
+    float uf = u - std::floor(u);
+    float vf = v - std::floor(v);
+    float fx = uf * static_cast<float>(tex.width) - 0.5f;
+    float fy = vf * static_cast<float>(tex.height) - 0.5f;
+    int x0 = static_cast<int>(std::floor(fx));
+    int y0 = static_cast<int>(std::floor(fy));
+    float tx = fx - static_cast<float>(x0);
+    float ty = fy - static_cast<float>(y0);
+
+    auto wrap = [](int i, int n) { int m = i % n; return (m < 0) ? (m + n) : m; };
+    int ix0 = wrap(x0, tex.width),  ix1 = wrap(x0 + 1, tex.width);
+    int iy0 = wrap(y0, tex.height), iy1 = wrap(y0 + 1, tex.height);
+
+    const uint8_t* p00 = &tex.rgba[(static_cast<size_t>(iy0 * tex.width + ix0)) * 4];
+    const uint8_t* p10 = &tex.rgba[(static_cast<size_t>(iy0 * tex.width + ix1)) * 4];
+    const uint8_t* p01 = &tex.rgba[(static_cast<size_t>(iy1 * tex.width + ix0)) * 4];
+    const uint8_t* p11 = &tex.rgba[(static_cast<size_t>(iy1 * tex.width + ix1)) * 4];
+
+    const float w00 = (1.0f - tx) * (1.0f - ty) * (1.0f / 255.0f);
+    const float w10 = tx * (1.0f - ty) * (1.0f / 255.0f);
+    const float w01 = (1.0f - tx) * ty * (1.0f / 255.0f);
+    const float w11 = tx * ty * (1.0f / 255.0f);
+
+    for (int c = 0; c < 4; ++c) {
+        outRGBA[c] = p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11;
+    }
+}
+
+void rasterizeTexturedMeshes(SDL_Renderer* r, const ViewportPanel& vp,
+                             const std::vector<TextureRGBA>& textures,
+                             const SDL_Rect& rect,
+                             const V3& eye, const V3& fwd, const V3& right, const V3& up,
+                             float focal) {
+    if (vp.texturedMeshes.empty() || rect.w <= 0 || rect.h <= 0) return;
+
+    const int W = rect.w;
+    const int H = rect.h;
+    const float halfW = static_cast<float>(W) * 0.5f;
+    const float halfH = static_cast<float>(H) * 0.5f;
+
+    std::vector<uint8_t> colorBuf(static_cast<size_t>(W * H * 4), 0);
+    std::vector<float> zBuf(static_cast<size_t>(W * H), 1e9f);
+
+    // Studio subtle background vertical gradient inside 3D textured viewport
+    for (int y = 0; y < H; ++y) {
+        float t = static_cast<float>(y) / static_cast<float>(std::max(1, H - 1));
+        uint8_t br = static_cast<uint8_t>(26.0f + (16.0f - 26.0f) * t);
+        uint8_t bg = static_cast<uint8_t>(36.0f + (22.0f - 36.0f) * t);
+        uint8_t bb = static_cast<uint8_t>(54.0f + (34.0f - 54.0f) * t);
+        uint8_t* row = &colorBuf[static_cast<size_t>(y * W * 4)];
+        for (int x = 0; x < W; ++x) {
+            row[x * 4 + 0] = br;
+            row[x * 4 + 1] = bg;
+            row[x * 4 + 2] = bb;
+            row[x * 4 + 3] = 255;
+        }
+    }
+
+    const V3 keyDir  = norm3({0.52f, 0.86f, 0.42f});
+    const V3 fillDir = norm3({-0.62f, 0.35f, -0.55f});
+
+    auto drawMeshPass = [&](bool blendPass) {
+        for (const auto& mesh : vp.texturedMeshes) {
+            if (mesh.alphaBlend != blendPass) continue;
+            if (mesh.positions.empty() || mesh.indices.size() < 3) continue;
+
+            const TextureRGBA* tex = (mesh.textureId >= 0 && mesh.textureId < static_cast<int>(textures.size()))
+                                         ? &textures[static_cast<size_t>(mesh.textureId)]
+                                         : nullptr;
+            const float tintR = mesh.tint.r / 255.0f;
+            const float tintG = mesh.tint.g / 255.0f;
+            const float tintB = mesh.tint.b / 255.0f;
+            const float tintA = mesh.tint.a / 255.0f;
+
+            for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+                uint32_t i0 = mesh.indices[i], i1 = mesh.indices[i + 1], i2 = mesh.indices[i + 2];
+                if (i0 >= mesh.positions.size() || i1 >= mesh.positions.size() || i2 >= mesh.positions.size()) continue;
+
+                V3 wp[3] = {
+                    {mesh.positions[i0].x, mesh.positions[i0].y, mesh.positions[i0].z},
+                    {mesh.positions[i1].x, mesh.positions[i1].y, mesh.positions[i1].z},
+                    {mesh.positions[i2].x, mesh.positions[i2].y, mesh.positions[i2].z}
+                };
+
+                // Backface cull in world space unless doubleSided
+                V3 faceN = cross3f(wp[1] - wp[0], wp[2] - wp[0]);
+                V3 viewV = eye - ((wp[0] + wp[1] + wp[2]) * (1.0f / 3.0f));
+                bool backfacing = (dot3(faceN, viewV) < 0.0f);
+                if (backfacing && !mesh.doubleSided) continue;
+
+                float sx[3], sy[3], invZ[3], zc[3];
+                bool behind = false;
+                for (int k = 0; k < 3; ++k) {
+                    V3 d = wp[k] - eye;
+                    zc[k] = dot3(d, fwd);
+                    if (zc[k] < 0.08f) { behind = true; break; }
+                    invZ[k] = 1.0f / zc[k];
+                    sx[k] = halfW + (dot3(d, right) * focal) * invZ[k];
+                    sy[k] = halfH - (dot3(d, up) * focal) * invZ[k];
+                }
+                if (behind) continue;
+
+                float area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sy[1] - sy[0]) * (sx[2] - sx[0]);
+                if (std::abs(area) < 0.25f) continue;
+                float invArea = 1.0f / area;
+
+                int minX = std::max(0, static_cast<int>(std::floor(std::min({sx[0], sx[1], sx[2]}))));
+                int maxX = std::min(W - 1, static_cast<int>(std::ceil(std::max({sx[0], sx[1], sx[2]}))));
+                int minY = std::max(0, static_cast<int>(std::floor(std::min({sy[0], sy[1], sy[2]}))));
+                int maxY = std::min(H - 1, static_cast<int>(std::ceil(std::max({sy[0], sy[1], sy[2]}))));
+                if (minX > maxX || minY > maxY) continue;
+
+                V3 wn[3];
+                Float2 uv[3];
+                uint32_t idxArr[3] = {i0, i1, i2};
+                V3 fallbackN = norm3(faceN);
+                for (int k = 0; k < 3; ++k) {
+                    if (idxArr[k] < mesh.normals.size()) {
+                        wn[k] = {mesh.normals[idxArr[k]].x, mesh.normals[idxArr[k]].y, mesh.normals[idxArr[k]].z};
+                    } else {
+                        wn[k] = fallbackN;
+                    }
+                    if (backfacing) wn[k] = wn[k] * -1.0f;
+                    uv[k] = (idxArr[k] < mesh.uvs.size()) ? mesh.uvs[idxArr[k]] : Float2{0.0f, 0.0f};
+                }
+
+                for (int py = minY; py <= maxY; ++py) {
+                    float fy = static_cast<float>(py) + 0.5f;
+                    for (int px = minX; px <= maxX; ++px) {
+                        float fx = static_cast<float>(px) + 0.5f;
+                        float w0 = ((sx[1] - fx) * (sy[2] - fy) - (sy[1] - fy) * (sx[2] - fx)) * invArea;
+                        float w1 = ((sx[2] - fx) * (sy[0] - fy) - (sy[2] - fy) * (sx[0] - fx)) * invArea;
+                        float w2 = 1.0f - w0 - w1;
+                        if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f) continue;
+
+                        float iz = w0 * invZ[0] + w1 * invZ[1] + w2 * invZ[2];
+                        if (iz <= 1e-6f) continue;
+                        float depth = 1.0f / iz;
+
+                        size_t pIdx = static_cast<size_t>(py * W + px);
+                        if (depth >= zBuf[pIdx]) continue;
+
+                        float bw0 = w0 * invZ[0] * depth;
+                        float bw1 = w1 * invZ[1] * depth;
+                        float bw2 = w2 * invZ[2] * depth;
+
+                        float u = bw0 * uv[0].x + bw1 * uv[1].x + bw2 * uv[2].x;
+                        float v = bw0 * uv[0].y + bw1 * uv[1].y + bw2 * uv[2].y;
+                        V3 n = norm3(wn[0] * bw0 + wn[1] * bw1 + wn[2] * bw2);
+                        V3 wPos = wp[0] * bw0 + wp[1] * bw1 + wp[2] * bw2;
+
+                        float texRGBA[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+                        if (tex) sampleTextureBilinear(*tex, u, v, texRGBA);
+
+                        float baseR = texRGBA[0] * tintR;
+                        float baseG = texRGBA[1] * tintG;
+                        float baseB = texRGBA[2] * tintB;
+                        float alpha = clamp01(texRGBA[3] * tintA);
+
+                        // Hemisphere ambient + Warm Key + Cool Fill + Blinn-Phong specular
+                        float hemi = 0.5f + 0.5f * n.y;
+                        float ambR = (0.24f + 0.44f * hemi) * 0.58f;
+                        float ambG = (0.26f + 0.48f * hemi) * 0.58f;
+                        float ambB = (0.32f + 0.56f * hemi) * 0.58f;
+
+                        float ndlKey  = std::max(0.0f, dot3(n, keyDir));
+                        float ndlFill = std::max(0.0f, dot3(n, fillDir));
+
+                        V3 vDir = norm3(eye - wPos);
+                        V3 hVec = norm3(keyDir + vDir);
+                        float ndh = std::max(0.0f, dot3(n, hVec));
+                        float spec = std::pow(ndh, mesh.shininess) * mesh.specStrength;
+
+                        float litR = clamp01(baseR * (ambR + 0.92f * ndlKey + 0.24f * ndlFill) + spec);
+                        float litG = clamp01(baseG * (ambG + 0.88f * ndlKey + 0.32f * ndlFill) + spec * 0.98f);
+                        float litB = clamp01(baseB * (ambB + 0.82f * ndlKey + 0.44f * ndlFill) + spec * 1.05f);
+
+                        uint8_t* dst = &colorBuf[pIdx * 4];
+                        if (!blendPass) {
+                            zBuf[pIdx] = depth;
+                            dst[0] = static_cast<uint8_t>(litR * 255.0f);
+                            dst[1] = static_cast<uint8_t>(litG * 255.0f);
+                            dst[2] = static_cast<uint8_t>(litB * 255.0f);
+                            dst[3] = 255;
+                        } else {
+                            float invA = 1.0f - alpha;
+                            dst[0] = static_cast<uint8_t>(clamp01(litR * alpha + (dst[0] / 255.0f) * invA) * 255.0f);
+                            dst[1] = static_cast<uint8_t>(clamp01(litG * alpha + (dst[1] / 255.0f) * invA) * 255.0f);
+                            dst[2] = static_cast<uint8_t>(clamp01(litB * alpha + (dst[2] / 255.0f) * invA) * 255.0f);
+                            dst[3] = 255;
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    drawMeshPass(false); // Opaque geometry with Z-write
+    drawMeshPass(true);  // Translucent water / fog with Z-test & alpha blend
+
+    SDL_Surface* surf = SDL_CreateSurfaceFrom(W, H, SDL_PIXELFORMAT_RGBA32, colorBuf.data(), W * 4);
+    if (surf) {
+        SDL_Texture* tex = SDL_CreateTextureFromSurface(r, surf);
+        if (tex) {
+            SDL_FRect dst{static_cast<float>(rect.x), static_cast<float>(rect.y),
+                          static_cast<float>(W), static_cast<float>(H)};
+            SDL_RenderTexture(r, tex, nullptr, &dst);
+            SDL_DestroyTexture(tex);
+        }
+        SDL_DestroySurface(surf);
+    }
+}
+
+void renderPanel3D(SDL_Renderer* r, const ViewportPanel& vp, const std::vector<TextureRGBA>& textures, const SDL_Rect& rect) {
     const auto& cam = vp.cam3D;
     V3 target{cam.target.x, cam.target.y, cam.target.z};
     float cy = std::cos(cam.yawRad), sy = std::sin(cam.yawRad);
@@ -306,6 +527,11 @@ void renderPanel3D(SDL_Renderer* r, const ViewportPanel& vp, const SDL_Rect& rec
         out2.y = midY - (yCam * focal) / zCam;
         return true;
     };
+
+    // 0. Z-Buffer perspective-correct textured 3D meshes (glTF & procedural water/fog)
+    if (!vp.texturedMeshes.empty()) {
+        rasterizeTexturedMeshes(r, vp, textures, rect, eye, fwd, right, up, focal);
+    }
 
     // 3D Ground grid
     if (vp.drawGroundGrid3D) {
@@ -558,6 +784,11 @@ std::vector<InputAction> SDL3Backend::pollEvents() {
                 case SDLK_7:      actions.push_back(InputAction::SelectScene7); break;
                 case SDLK_8:      actions.push_back(InputAction::SelectScene8); break;
                 case SDLK_9:      actions.push_back(InputAction::SelectScene9); break;
+                case SDLK_0:      actions.push_back(InputAction::SelectScene10); break;
+                case SDLK_MINUS:  actions.push_back(InputAction::SelectScene11); break;
+                case SDLK_EQUALS: actions.push_back(InputAction::SelectScene12); break;
+                case SDLK_B:      actions.push_back(InputAction::SelectScene13); break;
+                case SDLK_F:      actions.push_back(InputAction::ToggleDebugOverlay); break;
                 case SDLK_SPACE:  actions.push_back(InputAction::TogglePause); break;
                 case SDLK_N:      actions.push_back(InputAction::SingleStep); break;
                 case SDLK_R:      actions.push_back(InputAction::ResetScene); break;
@@ -610,7 +841,7 @@ void SDL3Backend::render(const FrameSnapshot& snap) {
         setColor(renderer_, {21, 28, 42, 255});
         SDL_RenderFillRect(renderer_, &pf);
 
-        if (vp.is3D) renderPanel3D(renderer_, vp, rect);
+        if (vp.is3D) renderPanel3D(renderer_, vp, snap.textures, rect);
         else         renderPanel2D(renderer_, vp, rect);
 
         // Panel title bar & badge

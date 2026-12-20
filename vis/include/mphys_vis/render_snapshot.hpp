@@ -108,6 +108,28 @@ struct Line3DItem {
     ColorRGBA color{};
 };
 
+// ---------------- Textured 3D Mesh Primitives (glTF / Procedural) ----------------
+
+struct TextureRGBA {
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> rgba; // width * height * 4 (RGBA8)
+};
+
+struct TexturedMeshDraw {
+    std::vector<Float3> positions;
+    std::vector<Float3> normals;
+    std::vector<Float2> uvs;
+    std::vector<uint32_t> indices;
+    int textureId = -1; // index into FrameSnapshot::textures, or -1 for untextured tint
+    ColorRGBA tint{255, 255, 255, 255};
+    float shininess = 28.0f;
+    float specStrength = 0.28f;
+    bool doubleSided = false;
+    bool alphaBlend = false;
+    bool drawWireframe = false;
+};
+
 // ---------------- HUD & Viewport Panel ----------------
 
 struct HudLine {
@@ -150,6 +172,7 @@ struct ViewportPanel {
     std::vector<Triangle3DItem> triangles3D;
     std::vector<Capsule3DItem> capsules3D;
     std::vector<Line3DItem> lines3D;
+    std::vector<TexturedMeshDraw> texturedMeshes;
 
     std::vector<HudLine> hudLines;
 };
@@ -162,6 +185,8 @@ struct FrameSnapshot {
     bool paused = false;
     std::string headerTitle;
     std::string footerHelp;
+    bool showDebugOverlay = false;
+    std::vector<TextureRGBA> textures;
     std::vector<ViewportPanel> panels;
 };
 
