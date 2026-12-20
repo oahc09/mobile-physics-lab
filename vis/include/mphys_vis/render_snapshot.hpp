@@ -61,6 +61,14 @@ struct Capsule2DItem {
     ColorRGBA outline{};
 };
 
+struct Grid2DItem {
+    int cols = 0;
+    int rows = 0;
+    Float2 origin{0.0f, 0.0f};
+    Float2 size{1.0f, 1.0f};
+    std::vector<ColorRGBA> cellColors; // size == cols * rows (row-major, y=0 at bottom)
+};
+
 // ---------------- 3D Render Primitives ----------------
 
 struct Camera3D {
@@ -136,6 +144,7 @@ struct ViewportPanel {
     std::vector<Line2DItem> lines2D;
     std::vector<Circle2DItem> circles2D;
     std::vector<Capsule2DItem> capsules2D;
+    std::vector<Grid2DItem> grids2D;
 
     std::vector<Box3DItem> boxes3D;
     std::vector<Triangle3DItem> triangles3D;

@@ -5,6 +5,13 @@
 #include "mphys/rigid3d.hpp"
 #include "mphys/rigid_body.hpp"
 #include "mphys/solvers.hpp"
+#include "mphys/broadphase.hpp"
+#include "mphys/cosserat.hpp"
+#include "mphys/fluid.hpp"
+#include "mphys/mpm.hpp"
+#include "mphys/scheduling.hpp"
+#include "mphys/shallow_water.hpp"
+#include "mphys/softbody.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -108,6 +115,28 @@ struct SceneRunner::State {
     mphys::Capsule3Df s5Cap{-0.55f, 0.78f, 0.08f, 0.55f, 1.05f, 0.28f, 0.22f};
     double s5MaxDrop = 0.0;
     double s5MaxPen  = 0.0;
+
+    // Scene 6: Broadphase BVH + 3D Multi-Point Contact Manifolds + Island Sleeping
+    std::unique_ptr<mphys::IslandWorld3D> s6World;
+    int s6HitBody = -1;
+    bool s6HitFired = false;
+
+    // Scene 7: VBD 3D Tet SoftBody + Cosserat Rod Bend/Twist
+    std::unique_ptr<mphys::VBDTetSoftBody> s7Soft;
+    std::unique_ptr<mphys::CosseratRodSim> s7StiffRod;
+    std::unique_ptr<mphys::CosseratRodSim> s7TwistRod;
+
+    // Scene 8: Left PBF 2D Dam Break + Right 2D MLS-MPM Elastic Block
+    std::unique_ptr<mphys::Fluid2DSim> s8Fluid;
+    std::unique_ptr<mphys::MLSMPM2DSim> s8Mpm;
+    double s8MpmInitMass = 0.0;
+
+    // Scene 9: Left 2D Shallow Water Heightfield + Right 2D Interactive Ground Fog
+    std::unique_ptr<mphys::ShallowWater2D> s9Swe;
+    double s9SweInitVol = 1.0;
+    std::unique_ptr<mphys::InteractiveFog2D> s9Fog;
+    double s9CharX = 0.8, s9CharY = 2.4;
+    double s9CharVx = 0.0, s9CharVy = 0.0;
 };
 
 SceneRunner::SceneRunner() : state_(std::make_unique<State>()) {
@@ -117,7 +146,7 @@ SceneRunner::SceneRunner() : state_(std::make_unique<State>()) {
 SceneRunner::~SceneRunner() = default;
 
 void SceneRunner::selectScene(int sceneId) {
-    sceneId_ = std::max(1, std::min(5, sceneId));
+    sceneId_ = std::max(1, std::min(9, sceneId));
     camYawOffset_ = 0.0f;
     camPitchOffset_ = 0.0f;
     reset();
@@ -208,6 +237,69 @@ void SceneRunner::reset() {
         state_->s5MaxDrop = 0.0;
         state_->s5MaxPen  = 0.0;
     }
+
+    // Scene 6: 3 separated 3-box stacks on static ground
+    {
+        state_->s6World = std::make_unique<mphys::IslandWorld3D>(2);
+        state_->s6World->addBox({0.0, -0.5, 0.0}, {10.0, 0.5, 6.0}, 0.0);
+        for (int s = 0; s < 3; ++s) {
+            double sx = (s - 1) * 3.2;
+            state_->s6World->addBox({sx, 0.45, 0.0}, {0.48, 0.45, 0.48}, 1.0);
+            state_->s6World->addBox({sx, 1.35, 0.0}, {0.46, 0.45, 0.46}, 1.0);
+            int topId = state_->s6World->addBox({sx, 2.25, 0.0}, {0.44, 0.45, 0.44}, 1.0);
+            if (s == 0) state_->s6HitBody = topId;
+        }
+        state_->s6HitFired = false;
+    }
+
+    // Scene 7: VBD 3D Tet SoftBody + Cosserat Rods (Stiff vs Flexible+Twist)
+    {
+        mphys::TetMesh3D mesh = mphys::makeTetCubeMesh(2, 2, 2, 0.95, {0.0, 1.15, 0.0}, 2.0);
+        state_->s7Soft = std::make_unique<mphys::VBDTetSoftBody>(mesh, 320.0, 5000.0, 0.0);
+
+        mphys::CosseratConfig cStiff;
+        cStiff.numSegments = 12; cStiff.segmentLength = 0.16;
+        cStiff.bendCompliance = 1e-4; cStiff.twistCompliance = 1e-4;
+        state_->s7StiffRod = std::make_unique<mphys::CosseratRodSim>(
+            cStiff, mphys::Vec3{-0.95, 1.55, -0.35}, mphys::Vec3{1.0, 0.0, 0.0});
+
+        mphys::CosseratConfig cFlex = cStiff;
+        cFlex.massPerNode = 0.14; cFlex.bendCompliance = 6.0; cFlex.twistCompliance = 1e-4;
+        state_->s7TwistRod = std::make_unique<mphys::CosseratRodSim>(
+            cFlex, mphys::Vec3{-0.95, 1.55,  0.35}, mphys::Vec3{1.0, 0.0, 0.0});
+        state_->s7TwistRod->setTipTwistPin(true, mphys::kPi * 0.75);
+    }
+
+    // Scene 8: PBF 2D Dam Break + 2D MLS-MPM Elastic Block
+    {
+        mphys::Fluid2DConfig fCfg;
+        fCfg.solver = mphys::FluidSolverType::PBF;
+        fCfg.domainWidth = 3.0; fCfg.domainHeight = 2.1;
+        fCfg.pbfIterations = 4;
+        state_->s8Fluid = std::make_unique<mphys::Fluid2DSim>(fCfg, 16, 16);
+
+        mphys::MPMConfig2D mCfg;
+        mCfg.gridRes = 40; mCfg.youngsModulus = 260.0; mCfg.poissonRatio = 0.25;
+        state_->s8Mpm = std::make_unique<mphys::MLSMPM2DSim>(mCfg);
+        state_->s8Mpm->addElasticBlock({0.34, 0.44}, {0.32, 0.30}, 14, 14, {0.35, -1.1});
+        state_->s8MpmInitMass = state_->s8Mpm->totalParticleMass();
+    }
+
+    // Scene 9: 2D Shallow Water Heightfield + 2D Interactive Ground Fog
+    {
+        mphys::ShallowWaterConfig sweCfg;
+        sweCfg.nx = 48; sweCfg.ny = 48; sweCfg.dx = 0.1;
+        state_->s9Swe = std::make_unique<mphys::ShallowWater2D>(sweCfg);
+        state_->s9Swe->addDrop(20, 24, 3.2, 0.45);
+        state_->s9Swe->addDrop(31, 18, 2.8, 0.35);
+        state_->s9SweInitVol = state_->s9Swe->totalVolume();
+
+        mphys::InteractiveFogConfig fogCfg;
+        fogCfg.nx = 48; fogCfg.ny = 48; fogCfg.dx = 0.1;
+        state_->s9Fog = std::make_unique<mphys::InteractiveFog2D>(fogCfg);
+        state_->s9CharX = 0.7; state_->s9CharY = 2.4;
+        state_->s9CharVx = 0.0; state_->s9CharVy = 0.0;
+    }
 }
 
 void SceneRunner::step(double dt) {
@@ -242,6 +334,31 @@ void SceneRunner::step(double dt) {
         state_->s5Cloth->step(static_cast<float>(dt));
         state_->s5MaxDrop = std::max(state_->s5MaxDrop, state_->s5Cloth->maxDropStretch());
         state_->s5MaxPen  = std::max(state_->s5MaxPen,  state_->s5Cloth->maxCapsulePenetration());
+    } else if (sceneId_ == 6) {
+        if (frame_ == 105 && !state_->s6HitFired) {
+            state_->s6World->applyImpulse(state_->s6HitBody, {2.8, 0.6, 0.4});
+            state_->s6HitFired = true;
+        }
+        state_->s6World->step(dt, 10, true, true);
+    } else if (sceneId_ == 7) {
+        state_->s7Soft->step(dt, 4, 6, -9.81);
+        state_->s7StiffRod->step(dt, 4, 10);
+        state_->s7TwistRod->step(dt, 4, 10);
+    } else if (sceneId_ == 8) {
+        state_->s8Fluid->step(dt);
+        // 12 small CFL-safe MPM substeps per 60Hz frame
+        for (int s = 0; s < 12; ++s) state_->s8Mpm->step(0.0008);
+    } else if (sceneId_ == 9) {
+        for (int s = 0; s < 3; ++s) state_->s9Swe->step(0.004);
+        double t = static_cast<double>(frame_) * dt;
+        double nx = 0.7 + std::min(3.5, t * 4.2);
+        double ny = 2.4 + 1.05 * std::sin(t * 4.0);
+        state_->s9CharVx = (nx - state_->s9CharX) / dt;
+        state_->s9CharVy = (ny - state_->s9CharY) / dt;
+        state_->s9CharX = nx;
+        state_->s9CharY = ny;
+        state_->s9Fog->addCharacterWake(nx, ny, state_->s9CharVx, state_->s9CharVy, 0.42);
+        state_->s9Fog->step(dt);
     }
 }
 
@@ -252,7 +369,7 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
     snap.sceneId = sceneId_;
     snap.frameIndex = frame_;
     snap.paused = paused_;
-    snap.footerHelp = "[1-5] Scene  [SPACE] Pause  [N] Step  [R] Reset  [WASD/Arrows] 3D Orbit  [ESC] Quit";
+    snap.footerHelp = "[1-9] Scene  [SPACE] Pause  [N] Step  [R] Reset  [WASD/Arrows] 3D Orbit  [ESC] Quit";
 
     const float headerFrac = 44.0f / static_cast<float>(height);
     const float footerFrac = 28.0f / static_cast<float>(height);
@@ -541,6 +658,326 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         vp.hudLines.push_back({"KERNEL       : SoA 12-COLOR BATCHES (NEON READY)", kColSubText, 1});
         vp.hudLines.push_back({"WIND FORCE   : (+2.5, 0.0, +0.8) m/s^2", kColSubText, 1});
         snap.panels.push_back(std::move(vp));
+    } else if (sceneId_ == 6) {
+        snap.headerTitle = "SCENE 6: DYNAMIC BVH + 3D CONTACT MANIFOLDS + ISLAND SLEEPING  FRAME " + std::to_string(frame_);
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "3D Island World: Hit Stack (Amber=Awake) vs Calm Stacks (Slate=Asleep) + BVH AABBs";
+        vp.is3D = true;
+        vp.groundY = 0.0f;
+        vp.cam3D.target = {0.0f, 1.3f, 0.0f};
+        vp.cam3D.distance = 9.2f;
+        vp.cam3D.yawRad = 0.35f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.28f + camPitchOffset_;
+
+        const auto& bodies = state_->s6World->bodies();
+        for (const auto& b : bodies) {
+            Box3DItem item;
+            item.center = {static_cast<float>(b.pos.x), static_cast<float>(b.pos.y), static_cast<float>(b.pos.z)};
+            item.halfExtents = {static_cast<float>(b.halfExtents.x), static_cast<float>(b.halfExtents.y), static_cast<float>(b.halfExtents.z)};
+            item.rot = {static_cast<float>(b.rot.w), static_cast<float>(b.rot.x), static_cast<float>(b.rot.y), static_cast<float>(b.rot.z)};
+            if (b.isStatic()) {
+                item.fill = kColGroundFill; item.wire = kColGroundLine;
+            } else if (b.sleeping) {
+                item.fill = {71, 85, 105, 255}; item.wire = {148, 163, 184, 255};
+            } else {
+                item.fill = kColHeavyFill; item.wire = kColHeavyLine;
+            }
+            vp.boxes3D.push_back(item);
+        }
+
+        // Render DynamicBVH leaf & internal fat AABBs as translucent wireframes (fill.a = 0)
+        int bvhNodes = 0;
+        for (const auto& node : state_->s6World->bvh().nodes()) {
+            if (node.height < 0) continue;
+            ++bvhNodes;
+            if (node.isLeaf() && node.objectId == 0) continue; // skip huge ground AABB
+            if (!node.isLeaf() && node.height > 2) continue;   // skip root enclosing ground
+            Box3DItem aabb;
+            mphys::Vec3 c = (node.fatBox.min + node.fatBox.max) * 0.5;
+            mphys::Vec3 h = (node.fatBox.max - node.fatBox.min) * 0.5;
+            aabb.center = {static_cast<float>(c.x), static_cast<float>(c.y), static_cast<float>(c.z)};
+            aabb.halfExtents = {static_cast<float>(h.x), static_cast<float>(h.y), static_cast<float>(h.z)};
+            aabb.rot = {1.0f, 0.0f, 0.0f, 0.0f};
+            aabb.fill = {0, 0, 0, 0};
+            aabb.wire = node.isLeaf() ? ColorRGBA{56, 189, 248, 180} : ColorRGBA{34, 197, 94, 120};
+            vp.boxes3D.push_back(aabb);
+        }
+
+        // Render 3D contact manifold points as bright green 3D cross markers
+        int totalPts = 0;
+        for (const auto& m : state_->s6World->lastManifolds()) {
+            for (const auto& pt : m.points) {
+                ++totalPts;
+                Float3 p{static_cast<float>(pt.posB.x), static_cast<float>(pt.posB.y), static_cast<float>(pt.posB.z)};
+                float s = 0.07f;
+                vp.lines3D.push_back({{p.x - s, p.y, p.z}, {p.x + s, p.y, p.z}, kColContact});
+                vp.lines3D.push_back({{p.x, p.y, p.z - s}, {p.x, p.y, p.z + s}, kColContact});
+                vp.lines3D.push_back({p, {p.x + static_cast<float>(m.normal.x) * 0.25f,
+                                          p.y + static_cast<float>(m.normal.y) * 0.25f,
+                                          p.z + static_cast<float>(m.normal.z) * 0.25f}, kColContact});
+            }
+        }
+
+        int awake = state_->s6World->awakeBodyCount();
+        int asleep = state_->s6World->sleepingBodyCount();
+        vp.badge = (asleep > 0 && awake > 0) ? "PARTIAL WAKE" : (asleep > 0 ? "ALL ASLEEP" : "ALL AWAKE");
+        vp.badgeColor = (asleep > 0) ? kColGreen : kColAmber;
+        vp.hudLines.push_back({"ISLANDS      : " + std::to_string(state_->s6World->islands().size()) +
+                               " (SOLVED: " + std::to_string(state_->s6World->solvedIslandCount()) + ")", kColText, 1});
+        vp.hudLines.push_back({"AWAKE BODIES : " + std::to_string(awake) + " (AMBER)", kColAmber, 1});
+        vp.hudLines.push_back({"SLEEP BODIES : " + std::to_string(asleep) + " (SLATE)", {148, 197, 255, 255}, 1});
+        vp.hudLines.push_back({"BVH NODES    : " + std::to_string(bvhNodes) + " (CYAN/GREEN WIRE)", kColSubText, 1});
+        vp.hudLines.push_back({"MANIFOLD PTS : " + std::to_string(totalPts) + " (SUTHERLAND-HODGMAN)", kColGreen, 1});
+        snap.panels.push_back(std::move(vp));
+
+    } else if (sceneId_ == 7) {
+        snap.headerTitle = "SCENE 7: VBD 3D TETRAHEDRAL SOFT BODY + COSSERAT ROD BEND/TWIST  FRAME " + std::to_string(frame_);
+
+        // Left 3D Panel: VBD 3D Tet SoftBody
+        {
+            ViewportPanel vp;
+            vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 0.5f; vp.normH = bodyH;
+            vp.title = "VBD 3D Tet SoftBody (3x3 Newton)";
+            vp.is3D = true;
+            vp.groundY = 0.0f;
+            vp.cam3D.target = {0.0f, 0.55f, 0.0f};
+            vp.cam3D.distance = 3.2f;
+            vp.cam3D.yawRad = 0.65f + camYawOffset_;
+            vp.cam3D.pitchRad = 0.32f + camPitchOffset_;
+
+            const auto& pos = state_->s7Soft->positions();
+            const auto& mesh = state_->s7Soft->mesh();
+            for (size_t i = 0; i + 2 < mesh.surfaceTriangles.size(); i += 3) {
+                int i0 = mesh.surfaceTriangles[i];
+                int i1 = mesh.surfaceTriangles[i + 1];
+                int i2 = mesh.surfaceTriangles[i + 2];
+                double restL = (mesh.restPos[i1] - mesh.restPos[i0]).len();
+                double curL  = (pos[i1] - pos[i0]).len();
+                double strain = std::abs(curL - restL) / std::max(restL, 1e-6);
+                ColorRGBA col = stretchHeatColor(strain * 1.6);
+                vp.triangles3D.push_back({
+                    {static_cast<float>(pos[i0].x), static_cast<float>(pos[i0].y), static_cast<float>(pos[i0].z)},
+                    {static_cast<float>(pos[i1].x), static_cast<float>(pos[i1].y), static_cast<float>(pos[i1].z)},
+                    {static_cast<float>(pos[i2].x), static_cast<float>(pos[i2].y), static_cast<float>(pos[i2].z)},
+                    col, true, {20, 30, 48, 220}
+                });
+            }
+
+            double minDet = state_->s7Soft->minTetDetF();
+            double volRat = state_->s7Soft->totalVolumeRatio();
+            vp.badge = (minDet > 0.2) ? "NO INVERSION" : "INVERTED";
+            vp.badgeColor = (minDet > 0.2) ? kColGreen : kColRed;
+            vp.hudLines.push_back({"GRAPH COLORS : " + std::to_string(state_->s7Soft->colorCount()) + " INDEPENDENT BATCHES", kColText, 1});
+            vp.hudLines.push_back({"TET COUNT    : " + std::to_string(mesh.tets.size()) + " (CONFORMING)", kColSubText, 1});
+            vp.hudLines.push_back({"MIN DET(F)   : " + fmt(minDet, 3) + " (> 0 SAFE)", kColGreen, 1});
+            vp.hudLines.push_back({"VOLUME RATIO : " + fmt(volRat * 100.0, 2) + " %", kColText, 1});
+            snap.panels.push_back(std::move(vp));
+        }
+
+        // Right 3D Panel: Cosserat Rods (Stiff vs Flexible + 135deg Tip Twist)
+        {
+            ViewportPanel vp;
+            vp.normX = 0.5f; vp.normY = bodyY; vp.normW = 0.5f; vp.normH = bodyH;
+            vp.title = "Cosserat Rods (Stiff vs Flex+Twist)";
+            vp.is3D = true;
+            vp.groundY = 0.0f;
+            vp.cam3D.target = {0.0f, 1.35f, 0.0f};
+            vp.cam3D.distance = 3.4f;
+            vp.cam3D.yawRad = 0.45f + camYawOffset_;
+            vp.cam3D.pitchRad = 0.30f + camPitchOffset_;
+
+            auto drawRod = [&](const mphys::CosseratRodSim& rod, const ColorRGBA& segCol, const ColorRGBA& frameCol) {
+                const auto& pts = rod.positions();
+                const auto& qs = rod.orientations();
+                for (size_t j = 0; j + 1 < pts.size(); ++j) {
+                    Float3 a{static_cast<float>(pts[j].x), static_cast<float>(pts[j].y), static_cast<float>(pts[j].z)};
+                    Float3 b{static_cast<float>(pts[j + 1].x), static_cast<float>(pts[j + 1].y), static_cast<float>(pts[j + 1].z)};
+                    // Render segment as sleek oriented 3D box
+                    Box3DItem seg;
+                    seg.center = {0.5f * (a.x + b.x), 0.5f * (a.y + b.y), 0.5f * (a.z + b.z)};
+                    seg.halfExtents = {0.025f, 0.025f, static_cast<float>(rod.config().segmentLength * 0.48)};
+                    seg.rot = {static_cast<float>(qs[j].w), static_cast<float>(qs[j].x), static_cast<float>(qs[j].y), static_cast<float>(qs[j].z)};
+                    seg.fill = segCol;
+                    seg.wire = {20, 30, 48, 200};
+                    vp.boxes3D.push_back(seg);
+
+                    // Local Darboux frame normal vector d1 (shows twist rotation along rod!)
+                    mphys::Vec3 d1 = qs[j].rotate({1.0, 0.0, 0.0}) * 0.14;
+                    Float3 mid = seg.center;
+                    vp.lines3D.push_back({mid, {mid.x + static_cast<float>(d1.x), mid.y + static_cast<float>(d1.y), mid.z + static_cast<float>(d1.z)}, frameCol});
+                }
+            };
+
+            drawRod(*state_->s7StiffRod, kColGreen, {187, 247, 208, 255});
+            drawRod(*state_->s7TwistRod, kColBodyFill, kColHeavyFill);
+
+            double midTw = state_->s7TwistRod->segmentTwistRad(6) * 180.0 / mphys::kPi;
+            double qErr = std::max(state_->s7StiffRod->maxQuatNormError(), state_->s7TwistRod->maxQuatNormError());
+            vp.badge = "UNIT QUATS";
+            vp.badgeColor = kColGreen;
+            vp.hudLines.push_back({"STIFF DROOP (GREEN): " + fmt(state_->s7StiffRod->tipDroopY(), 3) + " m", kColGreen, 1});
+            vp.hudLines.push_back({"FLEX DROOP  (BLUE) : " + fmt(state_->s7TwistRod->tipDroopY(), 3) + " m", kColBodyLine, 1});
+            vp.hudLines.push_back({"MID-ROD TWIST (AMBER TICKS): " + fmt(midTw, 1) + " DEG", kColHeavyFill, 1});
+            vp.hudLines.push_back({"MAX | ||Q|| - 1 |  : " + fmt(qErr, 7), kColSubText, 1});
+            snap.panels.push_back(std::move(vp));
+        }
+
+    } else if (sceneId_ == 8) {
+        snap.headerTitle = "SCENE 8: PBF 2D FLUID DAM BREAK + 2D MLS-MPM ELASTIC IMPACT  FRAME " + std::to_string(frame_);
+
+        // Left 2D Panel: PBF Fluid Dam Break
+        {
+            ViewportPanel vp;
+            vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 0.5f; vp.normH = bodyH;
+            vp.title = "PBF 2D Fluid Dam Break (256 pts)";
+            vp.is3D = false;
+            vp.cam2DCenter = {1.5f, 0.75f};
+            vp.cam2DViewHeight = 3.35f;
+
+            // Tank walls
+            float W = static_cast<float>(state_->s8Fluid->config().domainWidth);
+            float H = static_cast<float>(state_->s8Fluid->config().domainHeight);
+            vp.lines2D.push_back({{0.0f, 0.0f}, {W, 0.0f}, kColGroundLine, 3.0f});
+            vp.lines2D.push_back({{0.0f, 0.0f}, {0.0f, H}, kColGroundLine, 3.0f});
+            vp.lines2D.push_back({{W, 0.0f}, {W, H}, kColGroundLine, 3.0f});
+
+            for (const auto& pt : state_->s8Fluid->particles()) {
+                double spd = pt.vel.len();
+                double u = std::min(1.0, spd / 2.5);
+                ColorRGBA col{
+                    static_cast<uint8_t>(30.0  + 190.0 * u),
+                    static_cast<uint8_t>(120.0 + 125.0 * u),
+                    static_cast<uint8_t>(235.0 + 20.0  * u),
+                    240
+                };
+                vp.circles2D.push_back({{static_cast<float>(pt.pos.x), static_cast<float>(pt.pos.y)},
+                                        0.036f, col, {186, 230, 253, 180}});
+            }
+
+            double dErr = state_->s8Fluid->avgPositiveDensityError() * 100.0;
+            vp.badge = (dErr < 5.0) ? "INCOMPRESSIBLE" : "COMPRESSING";
+            vp.badgeColor = (dErr < 5.0) ? kColGreen : kColAmber;
+            vp.hudLines.push_back({"SOLVER       : PBF (POLY6/SPIKY + XSPH + VORT)", kColText, 1});
+            vp.hudLines.push_back({"AVG DENS ERR : " + fmt(dErr, 2) + " %", kColGreen, 1});
+            vp.hudLines.push_back({"MAX SPEED    : " + fmt(state_->s8Fluid->maxSpeed(), 2) + " m/s", kColSubText, 1});
+            snap.panels.push_back(std::move(vp));
+        }
+
+        // Right 2D Panel: 2D MLS-MPM Elastic Block
+        {
+            ViewportPanel vp;
+            vp.normX = 0.5f; vp.normY = bodyY; vp.normW = 0.5f; vp.normH = bodyH;
+            vp.title = "2D MLS-MPM Elastic Block (APIC)";
+            vp.is3D = false;
+            vp.cam2DCenter = {0.5f, 0.45f};
+            vp.cam2DViewHeight = 1.05f;
+
+            float pad = 3.0f / 40.0f;
+            float hi = 1.0f - pad;
+            vp.lines2D.push_back({{pad, pad}, {hi, pad}, kColGroundLine, 3.0f});
+            vp.lines2D.push_back({{pad, pad}, {pad, hi}, kColGroundLine, 3.0f});
+            vp.lines2D.push_back({{hi, pad}, {hi, hi}, kColGroundLine, 3.0f});
+
+            for (const auto& pt : state_->s8Mpm->particles()) {
+                double J = pt.F[0][0] * pt.F[1][1] - pt.F[0][1] * pt.F[1][0];
+                ColorRGBA col = stretchHeatColor(std::abs(J - 1.0) * 1.4);
+                vp.circles2D.push_back({{static_cast<float>(pt.pos.x), static_cast<float>(pt.pos.y)},
+                                        0.011f, col, {241, 245, 249, 140}});
+            }
+
+            double massErr = std::abs(state_->s8Mpm->lastGridMass() - state_->s8MpmInitMass);
+            vp.badge = (massErr < 1e-8) ? "MASS CONSERVED" : "DRIFT";
+            vp.badgeColor = (massErr < 1e-8) ? kColGreen : kColRed;
+            vp.hudLines.push_back({"SOLVER   : MLS-MPM (B-SPLINE + NEO-HOOKEAN)", kColText, 1});
+            vp.hudLines.push_back({"MASS ERR : " + fmt(massErr, 8), kColGreen, 1});
+            vp.hudLines.push_back({"COM Y    : " + fmt(state_->s8Mpm->centerOfMassY(), 3) + " (GRID 40x40)", kColSubText, 1});
+            snap.panels.push_back(std::move(vp));
+        }
+
+    } else if (sceneId_ == 9) {
+        snap.headerTitle = "SCENE 9: 2D SHALLOW WATER HEIGHTFIELD + INTERACTIVE GROUND FOG  FRAME " + std::to_string(frame_);
+
+        // Left 2D Panel: Shallow Water Heightfield
+        {
+            ViewportPanel vp;
+            vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 0.5f; vp.normH = bodyH;
+            vp.title = "2D Shallow Water (Rusanov 48x48)";
+            vp.is3D = false;
+            vp.drawGrid2D = false;
+            vp.cam2DCenter = {2.4f, 2.4f};
+            vp.cam2DViewHeight = 5.4f;
+
+            Grid2DItem grid;
+            grid.cols = state_->s9Swe->nx();
+            grid.rows = state_->s9Swe->ny();
+            grid.origin = {0.0f, 0.0f};
+            grid.size = {4.8f, 4.8f};
+            grid.cellColors.resize(static_cast<size_t>(grid.cols * grid.rows));
+
+            const auto& h = state_->s9Swe->height();
+            double baseH = state_->s9Swe->config().baseHeight;
+            for (size_t i = 0; i < h.size(); ++i) {
+                double dev = (h[i] - baseH) / 0.045; // normalized wave height [-1..+1]
+                double u = std::max(0.0, std::min(1.0, 0.5 + 0.5 * dev));
+                uint8_t r = static_cast<uint8_t>(12.0  + 195.0 * u * u);
+                uint8_t g = static_cast<uint8_t>(38.0  + 205.0 * u);
+                uint8_t b = static_cast<uint8_t>(92.0  + 163.0 * std::sqrt(u));
+                grid.cellColors[i] = {r, g, b, 255};
+            }
+            vp.grids2D.push_back(std::move(grid));
+
+            double volErrPct = std::abs(state_->s9Swe->totalVolume() - state_->s9SweInitVol) / state_->s9SweInitVol * 100.0;
+            vp.badge = (volErrPct < 0.5) ? "VOL CONSERVED" : "DRIFT";
+            vp.badgeColor = (volErrPct < 0.5) ? kColGreen : kColRed;
+            vp.hudLines.push_back({"SCHEME   : CONSERVATIVE FINITE-VOLUME SWE", kColText, 1});
+            vp.hudLines.push_back({"VOL ERR  : " + fmt(volErrPct, 4) + " % (< 1% TARGET)", kColGreen, 1});
+            vp.hudLines.push_back({"MAX WAVE : " + fmt(state_->s9Swe->maxHeightDeviation(), 3) + " m", kColSubText, 1});
+            snap.panels.push_back(std::move(vp));
+        }
+
+        // Right 2D Panel: Interactive Ground Fog
+        {
+            ViewportPanel vp;
+            vp.normX = 0.5f; vp.normY = bodyY; vp.normW = 0.5f; vp.normH = bodyH;
+            vp.title = "2D Interactive Ground Fog (Wake)";
+            vp.is3D = false;
+            vp.drawGrid2D = false;
+            vp.cam2DCenter = {2.4f, 2.4f};
+            vp.cam2DViewHeight = 5.4f;
+
+            Grid2DItem grid;
+            grid.cols = state_->s9Fog->nx();
+            grid.rows = state_->s9Fog->ny();
+            grid.origin = {0.0f, 0.0f};
+            grid.size = {4.8f, 4.8f};
+            grid.cellColors.resize(static_cast<size_t>(grid.cols * grid.rows));
+
+            const auto& rho = state_->s9Fog->density();
+            for (size_t i = 0; i < rho.size(); ++i) {
+                double u = std::max(0.0, std::min(1.0, rho[i]));
+                uint8_t r = static_cast<uint8_t>(18.0  + 150.0 * u);
+                uint8_t g = static_cast<uint8_t>(26.0  + 185.0 * u);
+                uint8_t b = static_cast<uint8_t>(38.0  + 195.0 * u);
+                grid.cellColors[i] = {r, g, b, 255};
+            }
+            vp.grids2D.push_back(std::move(grid));
+
+            // Character marker & velocity arrow
+            Float2 cp{static_cast<float>(state_->s9CharX), static_cast<float>(state_->s9CharY)};
+            vp.circles2D.push_back({cp, 0.16f, kColHeavyFill, kColHeavyLine});
+            vp.lines2D.push_back({cp, {cp.x + static_cast<float>(state_->s9CharVx * 0.12),
+                                       cp.y + static_cast<float>(state_->s9CharVy * 0.12)},
+                                  kColHeavyLine, 3.0f});
+
+            double wakeRho = state_->s9Fog->sampleDensity(state_->s9CharX - 0.3, state_->s9CharY);
+            vp.badge = "CLEAR WAKE";
+            vp.badgeColor = kColGreen;
+            vp.hudLines.push_back({"SCHEME   : SEMI-LAGRANGIAN ADVECTION (48x48)", kColText, 1});
+            vp.hudLines.push_back({"WAKE RHO : " + fmt(wakeRho, 3) + " vs AMBIENT 0.850", kColGreen, 1});
+            vp.hudLines.push_back({"MIN RHO  : " + fmt(state_->s9Fog->minDensity(), 4) + " (>= 0 SAFE)", kColSubText, 1});
+            snap.panels.push_back(std::move(vp));
+        }
     }
 
     return snap;

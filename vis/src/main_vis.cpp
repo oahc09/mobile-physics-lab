@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--height" && i + 1 < argc) {
             height = std::atoi(argv[++i]);
         } else if (arg == "--help" || arg == "-h") {
-            std::cout << "Usage: physics_vis [--capture <1..5> --frames <N> --out <file.bmp>]\n";
+            std::cout << "Usage: physics_vis [--capture <1..9> --frames <N> --out <file.bmp>]\n";
             return 0;
         }
     }
@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
     mphys_vis::SDL3Backend backend;
 
     // Headless offscreen capture mode (zero display server required)
-    if (captureScene >= 1 && captureScene <= 5) {
+    if (captureScene >= 1 && captureScene <= 9) {
         if (captureOut.empty()) captureOut = "scene" + std::to_string(captureScene) + ".bmp";
         if (!backend.initOffscreen(width, height)) return 1;
 
@@ -71,6 +71,10 @@ int main(int argc, char** argv) {
                 case mphys_vis::InputAction::SelectScene3: runner.selectScene(3); break;
                 case mphys_vis::InputAction::SelectScene4: runner.selectScene(4); break;
                 case mphys_vis::InputAction::SelectScene5: runner.selectScene(5); break;
+                case mphys_vis::InputAction::SelectScene6: runner.selectScene(6); break;
+                case mphys_vis::InputAction::SelectScene7: runner.selectScene(7); break;
+                case mphys_vis::InputAction::SelectScene8: runner.selectScene(8); break;
+                case mphys_vis::InputAction::SelectScene9: runner.selectScene(9); break;
                 case mphys_vis::InputAction::TogglePause:  runner.togglePause(); break;
                 case mphys_vis::InputAction::SingleStep:   runner.step(1.0 / 60.0); break;
                 case mphys_vis::InputAction::ResetScene:   runner.reset(); break;

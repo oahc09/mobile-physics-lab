@@ -226,6 +226,23 @@ void renderPanel2D(SDL_Renderer* r, const ViewportPanel& vp, const SDL_Rect& rec
         }
     }
 
+    // 2D Scalar/Heatmap Grids
+    for (const auto& grid : vp.grids2D) {
+        if (grid.cols <= 0 || grid.rows <= 0 ||
+            static_cast<int>(grid.cellColors.size()) < grid.cols * grid.rows) continue;
+        float cw = grid.size.x / static_cast<float>(grid.cols);
+        float ch = grid.size.y / static_cast<float>(grid.rows);
+        for (int gy = 0; gy < grid.rows; ++gy) {
+            for (int gx = 0; gx < grid.cols; ++gx) {
+                Float2 p0 = toScreen({grid.origin.x + gx * cw, grid.origin.y + (gy + 1) * ch});
+                Float2 p1 = toScreen({grid.origin.x + (gx + 1) * cw, grid.origin.y + gy * ch});
+                SDL_FRect cellRect{p0.x, p0.y, std::max(1.0f, p1.x - p0.x + 0.6f), std::max(1.0f, p1.y - p0.y + 0.6f)};
+                setColor(r, grid.cellColors[static_cast<size_t>(gy * grid.cols + gx)]);
+                SDL_RenderFillRect(r, &cellRect);
+            }
+        }
+    }
+
     // Boxes
     for (const auto& box : vp.boxes2D) {
         float c = std::cos(box.angleRad);
@@ -351,9 +368,11 @@ void renderPanel3D(SDL_Renderer* r, const ViewportPanel& vp, const SDL_Rect& rec
             {7, 6, 2, 3}, // +Y
             {0, 1, 5, 4}  // -Y
         };
-        for (int f = 0; f < 6; ++f) {
-            pushTri(wv[faces[f][0]], wv[faces[f][1]], wv[faces[f][2]], box.fill, true, false, box.wire);
-            pushTri(wv[faces[f][0]], wv[faces[f][2]], wv[faces[f][3]], box.fill, true, false, box.wire);
+        if (box.fill.a > 0) {
+            for (int f = 0; f < 6; ++f) {
+                pushTri(wv[faces[f][0]], wv[faces[f][1]], wv[faces[f][2]], box.fill, true, false, box.wire);
+                pushTri(wv[faces[f][0]], wv[faces[f][2]], wv[faces[f][3]], box.fill, true, false, box.wire);
+            }
         }
     }
 
@@ -535,6 +554,10 @@ std::vector<InputAction> SDL3Backend::pollEvents() {
                 case SDLK_3:      actions.push_back(InputAction::SelectScene3); break;
                 case SDLK_4:      actions.push_back(InputAction::SelectScene4); break;
                 case SDLK_5:      actions.push_back(InputAction::SelectScene5); break;
+                case SDLK_6:      actions.push_back(InputAction::SelectScene6); break;
+                case SDLK_7:      actions.push_back(InputAction::SelectScene7); break;
+                case SDLK_8:      actions.push_back(InputAction::SelectScene8); break;
+                case SDLK_9:      actions.push_back(InputAction::SelectScene9); break;
                 case SDLK_SPACE:  actions.push_back(InputAction::TogglePause); break;
                 case SDLK_N:      actions.push_back(InputAction::SingleStep); break;
                 case SDLK_R:      actions.push_back(InputAction::ResetScene); break;
