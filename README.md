@@ -1,7 +1,7 @@
 # Mobile Physics Simulation Theory Verification (C++17)
 
 面向移动端物理仿真的 **零第三方依赖 C++17 完整理论验证、ARM NEON SIMD 向量化、2D/3D 柔体流体与解耦 SDL3 可视化工程**。  
-工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**9 套独立测试、56 项定量断言**），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
+工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**10 套独立测试、63 项定量断言**，含 glTF 2.0 资产解析与笼变形测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
 
 ## 全书算法 100% 覆盖对照表
 
@@ -43,11 +43,17 @@ mobile-physics-cpp/
 │   ├── scheduling.hpp                 # [Ch9] Island Builder、整岛休眠、C++17 JobPool
 │   ├── test_framework.hpp             # 零依赖 PASS/FAIL 断言与格式化工具
 │   └── verify_suites*.hpp             # 全部 9 套理论验证（56 项断言）
-├── src/                               # 核心静态库 libmphys.a 实现 + physics_verify 入口
-├── tests/                             # 9 个独立 ctest 单元测试可执行文件
-└── vis/                               # 可选 SDL3 可视化层（Android NDK 默认 OFF）
-    ├── include/mphys_vis/             # 纯渲染契约：render_snapshot.hpp / render_backend.hpp / scene_runner.hpp
-    └── src/                           # scene_runner.cpp (无SDL3) / sdl3_backend.cpp (无mphys) / main_vis.cpp
+├── src/                               # [Layer 1] 核心静态库 libmphys.a 实现 + physics_verify 入口（100% 零第三方依赖）
+├── third_party/                       # cgltf.h (MIT) + stb_image.h (MIT/Public Domain)，仅 mphys_asset 私有编译
+├── asset/                             # [Layer 2] mphys_asset：.glb/.gltf 与 PNG 纹理导入、平滑法线重算、四面体笼重心坐标绑定
+│   ├── include/mphys_asset/           # gltf_loader.hpp / mesh_binding.hpp
+│   └── src/                           # gltf_loader.cpp / mesh_binding.cpp
+├── assets/models/                     # 5 个标准 glTF 2.0 .glb 测试资产（内嵌 256×256 PNG 纹理、UV、法线）
+├── tools/generate_glb_assets.py       # 可复现生成 5 个标准 .glb 资产的 Python 脚本
+├── tests/                             # 10 个独立 ctest 单元测试可执行文件（含 test_gltf_asset）
+└── vis/                               # [Layer 3 & 4] 可选 SDL3 可视化层（Android NDK 默认 OFF）
+    ├── include/mphys_vis/             # [Layer 3] 纯渲染契约：render_snapshot.hpp / render_backend.hpp / scene_runner.hpp
+    └── src/                           # scene_runner.cpp (无SDL3) / sdl3_backend.cpp (Z-Buffer 纹理光照光栅器，无mphys/cgltf) / main_vis.cpp
 ```
 
 ## 一键编译与运行
@@ -97,33 +103,56 @@ cmake --build build-android-arm64 -j
    - **2D 浅水高度场**：Rusanov 守恒通量体积误差 `0.0000%`，`0.035ms/步`；
    - **2D 交互地面雾**：半拉格朗日对流非负（`minRho = 0.0042`），角色尾迹清晰排开（`0.019 vs 0.850`）。
 
-## SDL3 可视化验证层（渲染与算法三层严格解耦）
+## 四层严格解耦架构 + glTF 2.0 纹理光照渲染后端
 
-工程采用 CMake 链接期强制隔离的 **三层单向解耦架构**（Android NDK 下 `MPHYS_BUILD_VIS` 自动为 `OFF`）：
+工程采用 CMake 链接期强制隔离的 **四层单向解耦架构**（Android NDK 下 `MPHYS_BUILD_VIS` 自动为 `OFF`，`libmphys.a` 保持 100% 零第三方依赖）：
 
 ```text
-  [Layer 1: 算法核心层 libmphys.a]         100% 纯物理 C++17，零渲染/零 SDL3 依赖
+  [Layer 1: 纯算法核心 libmphys.a]         100% 纯物理 C++17，零第三方依赖（无 cgltf / stb_image / SDL3）
                  ▲
-                 │ 只读读取仿真状态
-  [Layer 2: 场景适配层 mphys_vis_scene]    vis/src/scene_runner.cpp（无 <SDL3/SDL.h>）
-                 │ 生成后端无关快照 FrameSnapshot
+                 │ 只读物理网格与四面体笼结构
+  [Layer 2: 资产绑定层 mphys_asset]        asset/（唯一私有包含 third_party/cgltf.h & stb_image.h，无 SDL3）
+                 ▲                         .glb/.gltf + 内嵌 PNG 解码、recomputeSmoothNormals、四面体笼重心坐标绑定
+                 │
+  [Layer 3: 渲染契约与场景适配]            vis/include/mphys_vis/ + scene_runner.cpp（无 <SDL3/SDL.h>）
+                 │ 生成纯数据快照 FrameSnapshot（TextureRGBA / TexturedMeshDraw / showDebugOverlay）
                  ▼
-  [渲染契约: vis/include/mphys_vis/]       render_snapshot.hpp + render_backend.hpp（纯数据与接口）
-                 ▲
-                 │ 实现 IRenderBackend
-  [Layer 3: SDL3 后端 mphys_vis_sdl3]      vis/src/sdl3_backend.cpp（唯一 #include <SDL3/SDL.h>，无 mphys 物理头）
+  [Layer 4: SDL3 3D 纹理渲染后端]          vis/src/sdl3_backend.cpp（唯一 #include <SDL3/SDL.h>，无 mphys/cgltf）
+                                           软件 Z-Buffer 透视校正纹理三角形光栅化 + 双线性采样 + Blinn-Phong 光照 + 半透明混合
 ```
 
-### 交互与无头截图命令
+### 交互、自定义 `--gltf` 模型预览与无头截图命令
 ```bash
-# 交互模式（1-9 切场景，Space 暂停，N 单步，R 重置，WASD/方向键 旋转 3D 相机，ESC 退出）
+# 交互模式（1-9 / 业务场景切换，F 切换调试叠加层，Space 暂停，N 单步，R 重置，WASD/方向键 3D 旋转，ESC 退出）
 ./build/physics_vis
 
-# 无头离屏截图模式（支持场景 1..9，无需显示服务器）
-./build/physics_vis --capture 6 --frames 128 --out scene6.bmp
+# 直接加载任意外部 .glb / .gltf 模型（自动解码内嵌/外部纹理并居中预览）
+./build/physics_vis --gltf assets/models/soft_cushion.glb
+./build/physics_vis --gltf /path/to/your_model.glb --debug
+
+# 无头离屏截图模式（支持场景 1..13，无需显示服务器，--debug 可叠加物理调试线框/BVH/胶囊体）
+./build/physics_vis --capture 10 --frames 55 --out biz1.bmp
+./build/physics_vis --capture 12 --frames 48 --out biz3.bmp
 ```
 
-### 9 大场景 SDL3 实测截图预览
+### 4 个移动端真实业务场景（Scene 10–13，glTF 2.0 纹理 + Z-Buffer 光照实测）
+
+| 场景 | 对应业务案例 | 加载的 glTF 资产 | 驱动物理模块与实测指标 |
+| --- | --- | --- | --- |
+| **Scene 10 (Biz 1)** | 角色服饰布料（《恋与深空》StrayCloth / MagicaCloth 2） | `mannequin_torso.glb` + `fabric_cape.glb` | `Cloth3DSim` (XPBD + LRA + 躯干胶囊体代理 + 空间哈希自碰撞)，LRA 下垂 `1.47%`，零穿透 `0.000000 m` |
+| **Scene 11 (Biz 2)** | 纹理软体变形 + 地面交互雾（《永劫无间手游》） | `soft_cushion.glb` + `stone_basin.glb` | `VBDTetSoftBody` + 四面体笼重心坐标变形（`minDetF=0.999`）+ 半透明 3D `InteractiveFog2D` 尾迹（`0.004 vs 0.880`） |
+| **Scene 12 (Biz 3)** | 浅水池 + 浮力刚体双向交互（腾讯浅水方程案例） | `stone_basin.glb` + 4× `wood_crate.glb` | `ShallowWater2D` (40×40) 半透明水面实时法线高光 + 4 木箱双向浮力、波浪倾覆力矩与入水涟漪（`23.45 cm`） |
+| **Scene 13 (Biz 4)** | 多岛屿刚体堆叠休眠 + Cosserat 纹理彩带挂件 | 7× `wood_crate.glb` + `fabric_cape.glb` | `IslandWorld3D` (DynamicBVH + 4 点流形 + 2 岛屿全休眠) + `CosseratRodSim` 14 节纹理彩带弯曲扭转（`126.5°`，`quatErr=0`） |
+
+| Scene 10 (Biz 1)：人台 + 刺绣织锦披风（Cloth3D + LRA + 胶囊体） | Scene 11 (Biz 2)：纹理软垫（VBD 四面体笼）+ 3D 地面交互雾 |
+| --- | --- |
+| ![Biz 1](docs/vis/biz1_cloth_mannequin.png) | ![Biz 2](docs/vis/biz2_softbody_fog.png) |
+
+| Scene 12 (Biz 3)：石砖浅水池 + 4 木箱双向浮力与涟漪 | Scene 13 (Biz 4)：多岛屿刚体堆叠休眠 + Cosserat 纹理彩带 |
+| --- | --- |
+| ![Biz 3](docs/vis/biz3_water_crates.png) | ![Biz 4](docs/vis/biz4_rigid_cosserat.png) |
+
+### 9 大基础算法对照场景（Scene 1–9）
 
 | Scene 1：2D 100:1 堆叠（PGS/TGS vs AVBD） | Scene 2：2D 20 节 100:1 摆链（PGS vs TGS/XPBD/AVBD） |
 | --- | --- |

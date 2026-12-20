@@ -11,6 +11,8 @@
 #include "mphys/mpm.hpp"
 #include "mphys/scheduling.hpp"
 #include "mphys/shallow_water.hpp"
+#include "mphys/cosserat.hpp"
+#include "mphys/scheduling.hpp"
 #include "mphys/softbody.hpp"
 #include "mphys_asset/gltf_loader.hpp"
 #include "mphys_asset/mesh_binding.hpp"
@@ -164,6 +166,29 @@ struct SceneRunner::State {
     std::unique_ptr<mphys::InteractiveFog2D> s11Fog;
     double s11SlideX = -0.9;
     bool s11Ready = false;
+
+    // Scene 12 (Biz 3: Stone Basin + ShallowWater2D + Floating Wood Crates)
+    mphys_asset::AssetModel s12Basin;
+    mphys_asset::AssetModel s12Crate;
+    std::unique_ptr<mphys::ShallowWater2D> s12Water;
+    struct FloatCrate {
+        mphys::Vec3 pos;
+        mphys::Vec3 vel;
+        mphys::Quat rot = mphys::Quat::identity();
+        mphys::Vec3 omega{0.0, 0.0, 0.0};
+        double halfSize = 0.21;
+    };
+    std::vector<FloatCrate> s12Crates;
+    double s12InitVol = 0.0;
+    bool s12Ready = false;
+
+    // Scene 13 (Biz 4: IslandWorld3D Multi-Island Crate Stacking + Cosserat Textured Ribbon)
+    mphys_asset::AssetModel s13Crate;
+    mphys_asset::AssetModel s13Floor;
+    mphys_asset::AssetModel s13Ribbon;
+    std::unique_ptr<mphys::IslandWorld3D> s13World;
+    std::unique_ptr<mphys::CosseratRodSim> s13Rod;
+    bool s13Ready = false;
 
     // Scene 14: External --gltf model preview
     mphys_asset::AssetModel extModel;
@@ -396,6 +421,80 @@ void SceneRunner::reset() {
             state_->s11SlideX = -1.15;
         }
     }
+
+    // Scene 12: Stone Basin + ShallowWater2D + 4 Buoyant Textured Wood Crates
+    {
+        const std::string base = std::string(MPHYS_ASSETS_DIR) + "/";
+        bool okB = mphys_asset::loadGltfModel(base + "stone_basin.glb", state_->s12Basin);
+        bool okC = mphys_asset::loadGltfModel(base + "wood_crate.glb", state_->s12Crate);
+        state_->s12Ready = (okB && okC);
+        if (state_->s12Ready) {
+            mphys::ShallowWaterConfig wcfg;
+            wcfg.nx = 40; wcfg.ny = 40;
+            wcfg.dx = 4.76 / 40.0;
+            wcfg.gravity = 9.81;
+            wcfg.baseHeight = 0.42;
+            wcfg.damping = 0.994;
+            state_->s12Water = std::make_unique<mphys::ShallowWater2D>(wcfg);
+            state_->s12InitVol = state_->s12Water->totalVolume();
+            state_->s12Water->addDrop(20, 20, 3.0, 0.14);
+
+            state_->s12Crates.clear();
+            auto addCrate = [&](mphys::Vec3 p, mphys::Vec3 v, mphys::Vec3 ax, double ang) {
+                State::FloatCrate fc;
+                fc.pos = p; fc.vel = v;
+                fc.rot = mphys::Quat::fromAxisAngle(ax, ang);
+                fc.omega = {0.25, 0.18, -0.22};
+                fc.halfSize = 0.28;
+                state_->s12Crates.push_back(fc);
+            };
+            addCrate({-1.05, 0.62, -0.78}, { 0.16, -0.85,  0.12}, {0.3, 0.9, 0.2},  0.35);
+            addCrate({ 0.92, 0.78, -0.58}, {-0.14, -1.05,  0.16}, {0.2, 0.8, 0.5}, -0.42);
+            addCrate({-0.42, 0.92,  0.88}, { 0.10, -1.25, -0.15}, {0.5, 0.7, 0.3},  0.28);
+            addCrate({ 0.88, 0.68,  0.78}, {-0.16, -0.95, -0.12}, {0.1, 0.9, 0.4},  0.62);
+        }
+    }
+
+    // Scene 13: Multi-Island Crate Stacking/Sleeping + Cosserat Rod Textured Ribbon
+    {
+        const std::string base = std::string(MPHYS_ASSETS_DIR) + "/";
+        bool okC = mphys_asset::loadGltfModel(base + "wood_crate.glb", state_->s13Crate);
+        bool okF = mphys_asset::loadGltfModel(base + "stone_basin.glb", state_->s13Floor);
+        bool okR = mphys_asset::loadGltfModel(base + "fabric_cape.glb", state_->s13Ribbon);
+        state_->s13Ready = (okC && okF && okR);
+        if (state_->s13Ready) {
+            state_->s13World = std::make_unique<mphys::IslandWorld3D>(2);
+            state_->s13World->addBox({0.0, -0.25, 0.0}, {4.5, 0.25, 4.5}, 0.0);
+            const double hs = 0.23;
+            // Island A (left): 3-crate settled tower -> SLEEPING
+            state_->s13World->addBox({-0.95, hs,       0.05}, {hs, hs, hs}, 1.0);
+            state_->s13World->addBox({-0.95, hs * 3.0, 0.05}, {hs, hs, hs}, 1.0);
+            state_->s13World->addBox({-0.95, hs * 5.0, 0.05}, {hs, hs, hs}, 1.0);
+            // Island B (center): 2-base + 1-mid + 1 dropping crate -> AWAKE
+            state_->s13World->addBox({-0.12, hs,       -0.05}, {hs, hs, hs}, 1.0);
+            state_->s13World->addBox({ 0.40, hs,       -0.05}, {hs, hs, hs}, 1.0);
+            state_->s13World->addBox({ 0.14, hs * 3.0, -0.05}, {hs, hs, hs}, 1.0);
+            state_->s13World->addBox({ 0.18, 1.85,     -0.05}, {hs, hs, hs}, 1.0,
+                                     mphys::Quat::fromAxisAngle({0.2, 1.0, 0.3}, 0.25));
+
+            mphys::CosseratConfig ccfg;
+            ccfg.numSegments = 14;
+            ccfg.segmentLength = 0.105;
+            ccfg.massPerNode = 0.045;
+            ccfg.inertiaPerSeg = 0.0022;
+            ccfg.stretchCompliance = 1e-6;
+            ccfg.bendCompliance = 2.2e-3;
+            ccfg.twistCompliance = 1.4e-3;
+            ccfg.damping = 0.990;
+            ccfg.gravityY = -9.81;
+            ccfg.pinRoot = true;
+            ccfg.pinRootOrientation = true;
+            state_->s13Rod = std::make_unique<mphys::CosseratRodSim>(
+                ccfg, mphys::Vec3{1.18, 1.66, 0.12}, mphys::Vec3{0.42, -0.88, 0.18});
+            state_->s13Rod->setRestDarboux({0.0, 0.0, 0.85});
+            state_->s13Rod->setTipTwistPin(true, 2.2);
+        }
+    }
 }
 
 void SceneRunner::step(double dt) {
@@ -476,6 +575,80 @@ void SceneRunner::step(double dt) {
         // Map world [-2.4, 2.4] to fog grid [0, 4.8]
         state_->s11Fog->addCharacterWake(state_->s11SlideX + 2.4, zCurve + 2.4, vx, 0.0, 0.62);
         state_->s11Fog->step(dt);
+    } else if (sceneId_ == 12 && state_->s12Ready) {
+        const int nx = state_->s12Water->nx();
+        const int ny = state_->s12Water->ny();
+        const double baseH = state_->s12Water->config().baseHeight;
+        const double poolMin = -2.38, poolSpan = 4.76;
+        for (int sub = 0; sub < 2; ++sub) {
+            const double sdt = dt * 0.5;
+            state_->s12Water->step(sdt);
+            const auto& hField = state_->s12Water->height();
+            for (auto& c : state_->s12Crates) {
+                int gx = std::clamp(static_cast<int>(((c.pos.x - poolMin) / poolSpan) * (nx - 1)), 1, nx - 2);
+                int gz = std::clamp(static_cast<int>(((c.pos.z - poolMin) / poolSpan) * (ny - 1)), 1, ny - 2);
+                double hC = hField[static_cast<size_t>(gz * nx + gx)];
+                double hL = hField[static_cast<size_t>(gz * nx + gx - 1)];
+                double hR = hField[static_cast<size_t>(gz * nx + gx + 1)];
+                double hD = hField[static_cast<size_t>((gz - 1) * nx + gx)];
+                double hU = hField[static_cast<size_t>((gz + 1) * nx + gx)];
+
+                double waterY = 0.36 + (hC - baseH) * 1.35;
+                double bottomY = c.pos.y - c.halfSize;
+                double subFrac = std::clamp((waterY - bottomY) / (2.0 * c.halfSize), 0.0, 1.0);
+
+                if (subFrac > 0.05 && c.vel.y < -0.25) {
+                    double amp = std::clamp(-c.vel.y * 0.065, 0.02, 0.14);
+                    state_->s12Water->addDrop(gx, gz, 2.4, amp);
+                }
+
+                double ay = -9.81 + subFrac * 9.81 * 1.72;
+                c.vel.y += ay * sdt;
+                if (subFrac > 0.01) {
+                    c.vel = c.vel * (1.0 - 2.4 * subFrac * sdt);
+                    c.omega = c.omega * (1.0 - 2.8 * subFrac * sdt);
+                    double slopeX = (hR - hL) * 6.0;
+                    double slopeZ = (hU - hD) * 6.0;
+                    c.omega.z -= slopeX * subFrac * sdt * 8.0;
+                    c.omega.x += slopeZ * subFrac * sdt * 8.0;
+                }
+                c.pos = c.pos + c.vel * sdt;
+                const double lim = 2.32 - c.halfSize;
+                if (c.pos.x < -lim) { c.pos.x = -lim; c.vel.x = std::abs(c.vel.x) * 0.4; }
+                if (c.pos.x >  lim) { c.pos.x =  lim; c.vel.x = -std::abs(c.vel.x) * 0.4; }
+                if (c.pos.z < -lim) { c.pos.z = -lim; c.vel.z = std::abs(c.vel.z) * 0.4; }
+                if (c.pos.z >  lim) { c.pos.z =  lim; c.vel.z = -std::abs(c.vel.z) * 0.4; }
+                if (c.pos.y < 0.02 + c.halfSize) { c.pos.y = 0.02 + c.halfSize; c.vel.y = std::max(0.0, c.vel.y); }
+
+                double wmag = c.omega.len();
+                if (wmag > 1e-6) {
+                    c.rot = (mphys::Quat::fromAxisAngle(c.omega * (1.0 / wmag), wmag * sdt) * c.rot).normalized();
+                }
+            }
+            for (size_t i = 0; i < state_->s12Crates.size(); ++i) {
+                for (size_t j = i + 1; j < state_->s12Crates.size(); ++j) {
+                    auto& a = state_->s12Crates[i];
+                    auto& b = state_->s12Crates[j];
+                    mphys::Vec3 d = b.pos - a.pos;
+                    double dist = d.len();
+                    double minDist = (a.halfSize + b.halfSize) * 1.15;
+                    if (dist > 1e-5 && dist < minDist) {
+                        mphys::Vec3 n = d * (1.0 / dist);
+                        double pen = (minDist - dist) * 0.5;
+                        a.pos = a.pos - n * pen;
+                        b.pos = b.pos + n * pen;
+                    }
+                }
+            }
+        }
+        if (frame_ % 24 == 10) {
+            state_->s12Water->addDrop(20 + (frame_ % 7) - 3, 20 + ((frame_ / 7) % 7) - 3, 2.2, 0.085);
+        }
+    } else if (sceneId_ == 13 && state_->s13Ready) {
+        state_->s13World->step(dt, 10, true, true);
+        double twistTarget = 2.1 + 0.55 * std::sin(frame_ * 0.09);
+        state_->s13Rod->setTipTwistPin(true, twistTarget);
+        state_->s13Rod->step(dt, 4, 8);
     }
 }
 
@@ -1303,6 +1476,313 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
                                " | VOL: " + fmt(state_->s11Soft->totalVolumeRatio() * 100.0, 1) + "%", kColGreen, 1});
         vp.hudLines.push_back({"FOG WAKE RHO : " + fmt(wakeRho, 3) + " vs AMBIENT 0.880", kColBodyLine, 1});
         vp.hudLines.push_back({"DEBUG        : PRESS [F] FOR TET CAGE WIREFRAME", kColSubText, 1});
+        snap.panels.push_back(std::move(vp));
+
+    } else if (sceneId_ == 12 && state_->s12Ready) {
+        snap.headerTitle = "SCENE 12 [BIZ 3]: SHALLOW WATER BASIN + FLOATING GLTF CRATES  FRAME " + std::to_string(frame_);
+        int basinTex = -1, crateTex = -1;
+        if (!state_->s12Basin.textures.empty()) {
+            basinTex = static_cast<int>(snap.textures.size());
+            const auto& t = state_->s12Basin.textures[0];
+            snap.textures.push_back({t.width, t.height, t.rgba});
+        }
+        if (!state_->s12Crate.textures.empty()) {
+            crateTex = static_cast<int>(snap.textures.size());
+            const auto& t = state_->s12Crate.textures[0];
+            snap.textures.push_back({t.width, t.height, t.rgba});
+        }
+
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "Two-Way Shallow Water + Buoyant Rigid Crates [F=Debug]";
+        vp.is3D = true;
+        vp.groundY = -0.38f;
+        vp.drawGroundGrid3D = false;
+        vp.cam3D.target = {0.0f, 0.18f, 0.0f};
+        vp.cam3D.yawRad = 0.68f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.52f + camPitchOffset_;
+        vp.cam3D.distance = 6.25f;
+        vp.cam3D.fovDeg = 42.0f;
+
+        // 1. Stone basin
+        for (const auto& m : state_->s12Basin.meshes) {
+            TexturedMeshDraw dm;
+            dm.positions.reserve(m.positions.size());
+            dm.normals.reserve(m.normals.size());
+            dm.uvs.reserve(m.uvs.size());
+            for (const auto& p : m.positions) dm.positions.push_back({p.x, p.y, p.z});
+            for (const auto& n : m.normals)   dm.normals.push_back({n.x, n.y, n.z});
+            for (const auto& u : m.uvs)       dm.uvs.push_back({u.u, u.v});
+            dm.indices = m.indices;
+            dm.textureId = basinTex;
+            dm.doubleSided = true;
+            vp.texturedMeshes.push_back(std::move(dm));
+        }
+
+        // 2. Floating textured wood crates
+        for (const auto& c : state_->s12Crates) {
+            const float sc = static_cast<float>(c.halfSize * 2.0);
+            for (const auto& m : state_->s12Crate.meshes) {
+                TexturedMeshDraw dm;
+                dm.positions.resize(m.positions.size());
+                dm.normals.resize(m.normals.size());
+                dm.uvs.reserve(m.uvs.size());
+                for (size_t i = 0; i < m.positions.size(); ++i) {
+                    mphys::Vec3 lp{m.positions[i].x * sc, m.positions[i].y * sc, m.positions[i].z * sc};
+                    mphys::Vec3 wp = c.pos + c.rot.rotate(lp);
+                    dm.positions[i] = {static_cast<float>(wp.x), static_cast<float>(wp.y), static_cast<float>(wp.z)};
+                    mphys::Vec3 ln{m.normals[i].x, m.normals[i].y, m.normals[i].z};
+                    mphys::Vec3 wn = c.rot.rotate(ln).normalized();
+                    dm.normals[i] = {static_cast<float>(wn.x), static_cast<float>(wn.y), static_cast<float>(wn.z)};
+                }
+                for (const auto& u : m.uvs) dm.uvs.push_back({u.u, u.v});
+                dm.indices = m.indices;
+                dm.textureId = crateTex;
+                vp.texturedMeshes.push_back(std::move(dm));
+            }
+            if (showDebug_) {
+                mphys::AABB3D b = mphys::AABB3D::fromOBB(c.pos, {c.halfSize, c.halfSize, c.halfSize}, c.rot);
+                Float3 mn{static_cast<float>(b.min.x), static_cast<float>(b.min.y), static_cast<float>(b.min.z)};
+                Float3 mx{static_cast<float>(b.max.x), static_cast<float>(b.max.y), static_cast<float>(b.max.z)};
+                Float3 corners[8] = {
+                    {mn.x,mn.y,mn.z},{mx.x,mn.y,mn.z},{mx.x,mx.y,mn.z},{mn.x,mx.y,mn.z},
+                    {mn.x,mn.y,mx.z},{mx.x,mn.y,mx.z},{mx.x,mx.y,mx.z},{mn.x,mx.y,mx.z}
+                };
+                const int edges[12][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}};
+                for (auto& e : edges) vp.lines3D.push_back({corners[e[0]], corners[e[1]], kColBodyLine});
+            }
+        }
+
+        // 3. Live 3D translucent ShallowWater2D surface mesh
+        {
+            const int nx = state_->s12Water->nx();
+            const int ny = state_->s12Water->ny();
+            const auto& hField = state_->s12Water->height();
+            const double baseH = state_->s12Water->config().baseHeight;
+            const float poolMin = -2.38f, poolSpan = 4.76f;
+
+            std::vector<mphys_asset::Vec3f> wPos(static_cast<size_t>(nx * ny));
+            std::vector<mphys_asset::Vec3f> wNrm;
+            std::vector<uint32_t> wIdx;
+            TexturedMeshDraw wm;
+            wm.positions.resize(static_cast<size_t>(nx * ny));
+            wm.uvs.resize(static_cast<size_t>(nx * ny));
+            for (int j = 0; j < ny; ++j) {
+                for (int i = 0; i < nx; ++i) {
+                    size_t id = static_cast<size_t>(j * nx + i);
+                    float fx = poolMin + poolSpan * (static_cast<float>(i) / static_cast<float>(nx - 1));
+                    float fz = poolMin + poolSpan * (static_cast<float>(j) / static_cast<float>(ny - 1));
+                    float fy = 0.36f + static_cast<float>((hField[id] - baseH) * 1.45);
+                    wPos[id] = {fx, fy, fz};
+                    wm.positions[id] = {fx, fy, fz};
+                    wm.uvs[id] = {static_cast<float>(i) / (nx - 1), static_cast<float>(j) / (ny - 1)};
+                }
+            }
+            for (int j = 0; j < ny - 1; ++j) {
+                for (int i = 0; i < nx - 1; ++i) {
+                    uint32_t a = static_cast<uint32_t>(j * nx + i);
+                    uint32_t b = a + 1;
+                    uint32_t c = a + static_cast<uint32_t>(nx);
+                    uint32_t d = c + 1;
+                    wIdx.push_back(a); wIdx.push_back(c); wIdx.push_back(b);
+                    wIdx.push_back(b); wIdx.push_back(c); wIdx.push_back(d);
+                }
+            }
+            mphys_asset::recomputeSmoothNormals(wPos, wIdx, wNrm);
+            wm.normals.reserve(wNrm.size());
+            for (const auto& n : wNrm) wm.normals.push_back({n.x, n.y, n.z});
+            wm.indices = std::move(wIdx);
+            wm.textureId = -1;
+            wm.tint = {58, 172, 230, 168};
+            wm.doubleSided = true;
+            wm.alphaBlend = true;
+            vp.texturedMeshes.push_back(std::move(wm));
+        }
+
+        double maxDev = state_->s12Water->maxHeightDeviation();
+        double volDrift = std::abs(state_->s12Water->totalVolume() - state_->s12InitVol) /
+                          std::max(1e-9, state_->s12InitVol) * 100.0;
+        vp.badge = "SHALLOW WATER 2D";
+        vp.badgeColor = kColBodyLine;
+        vp.hudLines.push_back({"ASSETS     : stone_basin.glb + 4x wood_crate.glb", kColText, 1});
+        vp.hudLines.push_back({"MAX RIPPLE : " + fmt(maxDev * 100.0, 2) + " CM  (40x40 SWE GRID)", kColBodyLine, 1});
+        vp.hudLines.push_back({"VOL DRIFT  : " + fmt(volDrift, 4) + " %  (CONSERVATIVE)", kColGreen, 1});
+        vp.hudLines.push_back({"COUPLING   : 2-WAY BUOYANCY + SPLASH IMPULSE", kColSubText, 1});
+        snap.panels.push_back(std::move(vp));
+
+    } else if (sceneId_ == 13 && state_->s13Ready) {
+        snap.headerTitle = "SCENE 13 [BIZ 4]: MULTI-ISLAND CRATES + COSSERAT RIBBON  FRAME " + std::to_string(frame_);
+        int crateTex = -1, floorTex = -1, ribbonTex = -1;
+        if (!state_->s13Crate.textures.empty()) {
+            crateTex = static_cast<int>(snap.textures.size());
+            const auto& t = state_->s13Crate.textures[0];
+            snap.textures.push_back({t.width, t.height, t.rgba});
+        }
+        if (!state_->s13Floor.textures.empty()) {
+            floorTex = static_cast<int>(snap.textures.size());
+            const auto& t = state_->s13Floor.textures[0];
+            snap.textures.push_back({t.width, t.height, t.rgba});
+        }
+        if (!state_->s13Ribbon.textures.empty()) {
+            ribbonTex = static_cast<int>(snap.textures.size());
+            const auto& t = state_->s13Ribbon.textures[0];
+            snap.textures.push_back({t.width, t.height, t.rgba});
+        }
+
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "DynamicBVH + Island Sleeping + Cosserat Rod Ribbon [F=Debug]";
+        vp.is3D = true;
+        vp.groundY = 0.0f;
+        vp.drawGroundGrid3D = false;
+        vp.cam3D.target = {0.15f, 0.72f, 0.0f};
+        vp.cam3D.yawRad = 0.34f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.28f + camPitchOffset_;
+        vp.cam3D.distance = 4.55f;
+        vp.cam3D.fovDeg = 42.0f;
+
+        // 1. Stone courtyard floor quad
+        {
+            TexturedMeshDraw fl;
+            float s = 2.6f;
+            fl.positions = {{-s, 0.0f, -s}, {s, 0.0f, -s}, {s, 0.0f, s}, {-s, 0.0f, s}};
+            fl.normals   = {{0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}};
+            fl.uvs       = {{0, 0}, {3, 0}, {3, 3}, {0, 3}};
+            fl.indices   = {0, 2, 1, 0, 3, 2};
+            fl.textureId = floorTex;
+            fl.tint      = {185, 195, 210, 255};
+            vp.texturedMeshes.push_back(std::move(fl));
+        }
+
+        // 2. Dynamic wood crates from IslandWorld3D
+        const auto& bodies = state_->s13World->bodies();
+        for (size_t bi = 1; bi < bodies.size(); ++bi) {
+            const auto& b = bodies[bi];
+            const float sc = static_cast<float>(b.halfExtents.x * 2.0);
+            for (const auto& m : state_->s13Crate.meshes) {
+                TexturedMeshDraw dm;
+                dm.positions.resize(m.positions.size());
+                dm.normals.resize(m.normals.size());
+                dm.uvs.reserve(m.uvs.size());
+                for (size_t i = 0; i < m.positions.size(); ++i) {
+                    mphys::Vec3 lp{m.positions[i].x * sc, m.positions[i].y * sc, m.positions[i].z * sc};
+                    mphys::Vec3 wp = b.pos + b.rot.rotate(lp);
+                    dm.positions[i] = {static_cast<float>(wp.x), static_cast<float>(wp.y), static_cast<float>(wp.z)};
+                    mphys::Vec3 ln{m.normals[i].x, m.normals[i].y, m.normals[i].z};
+                    mphys::Vec3 wn = b.rot.rotate(ln).normalized();
+                    dm.normals[i] = {static_cast<float>(wn.x), static_cast<float>(wn.y), static_cast<float>(wn.z)};
+                }
+                for (const auto& u : m.uvs) dm.uvs.push_back({u.u, u.v});
+                dm.indices = m.indices;
+                dm.textureId = crateTex;
+                if (showDebug_) {
+                    dm.tint = b.sleeping ? ColorRGBA{150, 245, 195, 255} : ColorRGBA{255, 215, 145, 255};
+                }
+                vp.texturedMeshes.push_back(std::move(dm));
+            }
+            if (showDebug_) {
+                mphys::AABB3D box = mphys::AABB3D::fromOBB(b.pos, b.halfExtents, b.rot);
+                Float3 mn{static_cast<float>(box.min.x), static_cast<float>(box.min.y), static_cast<float>(box.min.z)};
+                Float3 mx{static_cast<float>(box.max.x), static_cast<float>(box.max.y), static_cast<float>(box.max.z)};
+                Float3 corners[8] = {
+                    {mn.x,mn.y,mn.z},{mx.x,mn.y,mn.z},{mx.x,mx.y,mn.z},{mn.x,mx.y,mn.z},
+                    {mn.x,mn.y,mx.z},{mx.x,mn.y,mx.z},{mx.x,mx.y,mx.z},{mn.x,mx.y,mx.z}
+                };
+                ColorRGBA col = b.sleeping ? kColGreen : ColorRGBA{245, 168, 66, 255};
+                const int edges[12][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}};
+                for (auto& e : edges) vp.lines3D.push_back({corners[e[0]], corners[e[1]], col});
+            }
+        }
+
+        // 3. Wooden banner stand pole holding Cosserat rod
+        {
+            auto addPoleBox = [&](float cx, float cy, float cz, float hx, float hy, float hz, ColorRGBA col) {
+                std::vector<mphys_asset::Vec3f> pts = {
+                    {cx-hx,cy-hy,cz-hz},{cx+hx,cy-hy,cz-hz},{cx+hx,cy+hy,cz-hz},{cx-hx,cy+hy,cz-hz},
+                    {cx-hx,cy-hy,cz+hz},{cx+hx,cy-hy,cz+hz},{cx+hx,cy+hy,cz+hz},{cx-hx,cy+hy,cz+hz}
+                };
+                std::vector<uint32_t> idx = {
+                    0,1,2, 0,2,3,  4,6,5, 4,7,6,
+                    0,4,5, 0,5,1,  3,2,6, 3,6,7,
+                    0,3,7, 0,7,4,  1,5,6, 1,6,2
+                };
+                std::vector<mphys_asset::Vec3f> nrm;
+                mphys_asset::recomputeSmoothNormals(pts, idx, nrm);
+                TexturedMeshDraw pm;
+                for (const auto& p : pts) { pm.positions.push_back({p.x, p.y, p.z}); pm.uvs.push_back({0.5f, 0.5f}); }
+                for (const auto& n : nrm) pm.normals.push_back({n.x, n.y, n.z});
+                pm.indices = std::move(idx);
+                pm.tint = col;
+                pm.doubleSided = true;
+                vp.texturedMeshes.push_back(std::move(pm));
+            };
+            const float px = 1.02f, pz = 0.12f, ph = 1.72f, pr = 0.035f;
+            addPoleBox(px, ph * 0.5f, pz, pr, ph * 0.5f, pr, {118, 86, 58, 255});
+            addPoleBox(px + 0.12f, ph - 0.04f, pz, 0.16f, 0.025f, 0.025f, {140, 102, 68, 255});
+            addPoleBox(px, 0.03f, pz, 0.18f, 0.03f, 0.18f, {92, 68, 48, 255});
+        }
+
+        // 4. CosseratRodSim rendered as 3D textured brocade ribbon along material frame d1
+        {
+            const auto& pos = state_->s13Rod->positions();
+            const auto& qs  = state_->s13Rod->orientations();
+            const size_t nNodes = pos.size();
+            const double halfW = 0.125;
+
+            std::vector<mphys_asset::Vec3f> rPos(nNodes * 2);
+            std::vector<mphys_asset::Vec3f> rNrm;
+            std::vector<uint32_t> rIdx;
+            TexturedMeshDraw rm;
+            rm.positions.resize(nNodes * 2);
+            rm.uvs.resize(nNodes * 2);
+            for (size_t i = 0; i < nNodes; ++i) {
+                size_t seg = (i < qs.size()) ? i : (qs.size() - 1);
+                mphys::Vec3 d1 = qs[seg].rotate({1.0, 0.0, 0.0}).normalized();
+                mphys::Vec3 pL = pos[i] - d1 * halfW;
+                mphys::Vec3 pR = pos[i] + d1 * halfW;
+                rPos[i * 2 + 0] = {static_cast<float>(pL.x), static_cast<float>(pL.y), static_cast<float>(pL.z)};
+                rPos[i * 2 + 1] = {static_cast<float>(pR.x), static_cast<float>(pR.y), static_cast<float>(pR.z)};
+                rm.positions[i * 2 + 0] = {static_cast<float>(pL.x), static_cast<float>(pL.y), static_cast<float>(pL.z)};
+                rm.positions[i * 2 + 1] = {static_cast<float>(pR.x), static_cast<float>(pR.y), static_cast<float>(pR.z)};
+                float v = static_cast<float>(i) / static_cast<float>(nNodes - 1);
+                rm.uvs[i * 2 + 0] = {0.15f, v};
+                rm.uvs[i * 2 + 1] = {0.85f, v};
+                if (showDebug_ && i + 1 < nNodes) {
+                    vp.lines3D.push_back({
+                        {static_cast<float>(pos[i].x), static_cast<float>(pos[i].y), static_cast<float>(pos[i].z)},
+                        {static_cast<float>(pos[i+1].x), static_cast<float>(pos[i+1].y), static_cast<float>(pos[i+1].z)},
+                        kColBodyLine
+                    });
+                }
+            }
+            for (size_t i = 0; i + 1 < nNodes; ++i) {
+                uint32_t a = static_cast<uint32_t>(i * 2);
+                uint32_t b = a + 1;
+                uint32_t c = a + 2;
+                uint32_t d = a + 3;
+                rIdx.push_back(a); rIdx.push_back(b); rIdx.push_back(d);
+                rIdx.push_back(a); rIdx.push_back(d); rIdx.push_back(c);
+            }
+            mphys_asset::recomputeSmoothNormals(rPos, rIdx, rNrm);
+            rm.normals.reserve(rNrm.size());
+            for (const auto& n : rNrm) rm.normals.push_back({n.x, n.y, n.z});
+            rm.indices = std::move(rIdx);
+            rm.textureId = ribbonTex;
+            rm.doubleSided = true;
+            vp.texturedMeshes.push_back(std::move(rm));
+        }
+
+        int nSleep = state_->s13World->sleepingBodyCount();
+        int nAwake = state_->s13World->awakeBodyCount();
+        double tipTwistDeg = state_->s13Rod->segmentTwistRad(state_->s13Rod->config().numSegments - 1) * (180.0 / 3.14159265358979323846);
+        double qErr = state_->s13Rod->maxQuatNormError();
+        vp.badge = "ISLAND + COSSERAT";
+        vp.badgeColor = (nSleep > 0) ? kColGreen : ColorRGBA{245, 168, 66, 255};
+        vp.hudLines.push_back({"ASSETS         : 7x wood_crate.glb + BROCADE RIBBON", kColText, 1});
+        vp.hudLines.push_back({"ISLANDS        : " + std::to_string(state_->s13World->islands().size()) +
+                               " (SLEEP: " + std::to_string(nSleep) + " / AWAKE: " + std::to_string(nAwake) + ")", kColGreen, 1});
+        vp.hudLines.push_back({"COSSERAT TWIST : " + fmt(std::abs(tipTwistDeg), 1) + " DEG  (14 SEGS)", kColBodyLine, 1});
+        vp.hudLines.push_back({"QUAT NORM ERR  : " + fmt(qErr, 6) + "  | [F] BVH OVERLAY", kColSubText, 1});
         snap.panels.push_back(std::move(vp));
 
     } else if (sceneId_ == 14 && state_->extLoaded) {
