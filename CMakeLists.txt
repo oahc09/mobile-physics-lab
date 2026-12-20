@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(mobile_physics_cpp VERSION 1.2.0 LANGUAGES CXX)
+project(mobile_physics_cpp VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,6 +8,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
+
+find_package(Threads REQUIRED)
 
 # Optional SDL3 visual verification layer (automatically OFF on Android NDK)
 if(ANDROID)
@@ -29,11 +31,14 @@ add_library(mphys STATIC
     src/collision3d.cpp
     src/rigid3d.cpp
     src/cloth3d.cpp
+    src/broadphase.cpp
+    src/scheduling.cpp
 )
 
 target_include_directories(mphys PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+target_link_libraries(mphys PUBLIC Threads::Threads)
 
 if(MSVC)
     target_compile_options(mphys PRIVATE /O2 /W4)
@@ -60,12 +65,13 @@ function(add_mphys_test target_name source_file)
     add_test(NAME ${target_name} COMMAND ${target_name})
 endfunction()
 
-add_mphys_test(test_integrators tests/test_integrators.cpp)
-add_mphys_test(test_collision   tests/test_collision.cpp)
-add_mphys_test(test_solvers     tests/test_solvers.cpp)
-add_mphys_test(test_cloth       tests/test_cloth.cpp)
-add_mphys_test(test_neon        tests/test_neon.cpp)
-add_mphys_test(test_3d          tests/test_3d.cpp)
+add_mphys_test(test_integrators      tests/test_integrators.cpp)
+add_mphys_test(test_collision        tests/test_collision.cpp)
+add_mphys_test(test_solvers          tests/test_solvers.cpp)
+add_mphys_test(test_cloth            tests/test_cloth.cpp)
+add_mphys_test(test_neon             tests/test_neon.cpp)
+add_mphys_test(test_3d               tests/test_3d.cpp)
+add_mphys_test(test_broadphase_sched tests/test_broadphase_sched.cpp)
 
 # ============================================================================
 # Layer 2 & 3: Decoupled Scene Adapter + Optional SDL3 Rendering Backend

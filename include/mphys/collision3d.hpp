@@ -57,4 +57,42 @@ bool gjkIntersect3D(const ConvexShape3D& A, const ConvexShape3D& B,
 // 3D GJK + 3D EPA penetration depth & contact normal.
 CollisionResult3D gjkEpaCollide3D(const ConvexShape3D& A, const ConvexShape3D& B);
 
+// 3D GJK minimum distance & closest points between two convex shapes (0 if overlapping).
+double gjkDistance3D(const ConvexShape3D& A, const ConvexShape3D& B,
+                     Vec3* closestA = nullptr, Vec3* closestB = nullptr,
+                     Vec3* sepNormalAB = nullptr);
+
+// 3D Continuous Collision Detection via Conservative Advancement (TOI in [0, 1]).
+struct Motion3D {
+    Vec3 vel{0.0, 0.0, 0.0};
+    Vec3 omega{0.0, 0.0, 0.0};
+};
+
+struct CCDResult3D {
+    bool hit = false;
+    double toi = 1.0;
+    Vec3 normal{0.0, 0.0, 0.0}; // Unit normal from A to B at impact
+    Vec3 hitPoint{0.0, 0.0, 0.0};
+    int iterations = 0;
+};
+
+CCDResult3D ccdConservativeAdvancement3D(const OBB3D& A, const Motion3D& motA,
+                                         const OBB3D& B, const Motion3D& motB,
+                                         double dt, double tol = 1e-4, int maxIter = 64);
+
+// 3D Box-Box Multi-Point Contact Manifold via SAT + Sutherland-Hodgman Face Clipping
+struct ContactPoint3D {
+    Vec3 posA{0.0, 0.0, 0.0};
+    Vec3 posB{0.0, 0.0, 0.0};
+    double depth = 0.0;
+    int featureId = 0;
+};
+
+struct ContactManifold3D {
+    Vec3 normal{0.0, 0.0, 0.0}; // Unit normal pointing from A to B
+    std::vector<ContactPoint3D> points;
+};
+
+ContactManifold3D collideBoxBoxManifold3D(const OBB3D& A, const OBB3D& B);
+
 } // namespace mphys
