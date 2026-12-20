@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(mobile_physics_cpp VERSION 1.1.0 LANGUAGES CXX)
+project(mobile_physics_cpp VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,6 +9,16 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# Optional SDL3 visual verification layer (automatically OFF on Android NDK)
+if(ANDROID)
+    option(MPHYS_BUILD_VIS "Build SDL3 visual verification app" OFF)
+else()
+    option(MPHYS_BUILD_VIS "Build SDL3 visual verification app" ON)
+endif()
+
+# ============================================================================
+# Layer 1: Pure Physics Algorithm Core (100% zero third-party dependencies)
+# ============================================================================
 add_library(mphys STATIC
     src/integrators.cpp
     src/collision.cpp
@@ -31,7 +41,7 @@ else()
     target_compile_options(mphys PRIVATE -O2 -Wall -Wextra)
 endif()
 
-# Main all-in-one verification & benchmark runner
+# Main headless verification & benchmark runner
 add_executable(physics_verify src/main.cpp)
 target_link_libraries(physics_verify PRIVATE mphys)
 if(NOT MSVC)
@@ -56,3 +66,51 @@ add_mphys_test(test_solvers     tests/test_solvers.cpp)
 add_mphys_test(test_cloth       tests/test_cloth.cpp)
 add_mphys_test(test_neon        tests/test_neon.cpp)
 add_mphys_test(test_3d          tests/test_3d.cpp)
+
+# ============================================================================
+# Layer 2 & 3: Decoupled Scene Adapter + Optional SDL3 Rendering Backend
+# ============================================================================
+if(MPHYS_BUILD_VIS)
+    find_package(SDL3 CONFIG QUIET)
+    if(NOT SDL3_FOUND)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(SDL3_PKG QUIET IMPORTED_TARGET sdl3)
+        endif()
+    endif()
+
+    if(SDL3_FOUND OR TARGET PkgConfig::SDL3_PKG)
+        # Layer 2: Scene Adapter (depends on mphys + render_snapshot; NO SDL3!)
+        add_library(mphys_vis_scene STATIC vis/src/scene_runner.cpp)
+        target_include_directories(mphys_vis_scene PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/vis/include)
+        target_link_libraries(mphys_vis_scene PUBLIC mphys)
+        if(NOT MSVC)
+            target_compile_options(mphys_vis_scene PRIVATE -O2 -Wall -Wextra)
+        endif()
+
+        # Layer 3: SDL3 Backend (depends ONLY on render_snapshot/backend + SDL3; NO mphys!)
+        add_library(mphys_vis_sdl3 STATIC vis/src/sdl3_backend.cpp)
+        target_include_directories(mphys_vis_sdl3 PUBLIC
+            ${CMAKE_CURRENT_SOURCE_DIR}/vis/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/vis/src
+        )
+        if(SDL3_FOUND)
+            target_link_libraries(mphys_vis_sdl3 PRIVATE SDL3::SDL3)
+        else()
+            target_link_libraries(mphys_vis_sdl3 PRIVATE PkgConfig::SDL3_PKG)
+        endif()
+        if(NOT MSVC)
+            target_compile_options(mphys_vis_sdl3 PRIVATE -O2 -Wall -Wextra)
+        endif()
+
+        # Executable wiring SceneRunner + SDL3Backend
+        add_executable(physics_vis vis/src/main_vis.cpp)
+        target_link_libraries(physics_vis PRIVATE mphys_vis_scene mphys_vis_sdl3)
+        if(NOT MSVC)
+            target_compile_options(physics_vis PRIVATE -O2 -Wall -Wextra)
+        endif()
+        message(STATUS "SDL3 found: building decoupled visual verification app 'physics_vis'")
+    else()
+        message(STATUS "SDL3 not found: skipping 'physics_vis' (core 'mphys' and tests still build)")
+    endif()
+endif()

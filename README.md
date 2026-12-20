@@ -93,3 +93,54 @@ cmake --build build-android-x86_64 -j
 ## Android 11 (API 30) 官方模拟器实测记录
 - **环境**：Android 11（API 30，`x86_64`，无 `/dev/kvm`，QEMU TCG 软件模拟），推送 NDK `build-android-x86_64/physics_verify` 至 `/data/local/tmp/` 实测。
 - **结果**：全部物理与数值正确性断言 **100% PASS**，核心指标与 PC Linux 逐项一致到 4–6 位小数（仅墙钟耗时断言因 TCG 软件模拟 ~446× 减速未触发通过）。
+
+## SDL3 可视化验证层（渲染与算法三层严格解耦）
+
+工程新增可选的 **SDL3（3.2+）可视化渲染层**，通过 CMake 开关 `MPHYS_BUILD_VIS` 控制（Android NDK 交叉编译时默认 `OFF`，核心库 `mphys` 保持 100% 零第三方依赖）。
+
+### 架构解耦边界（CMake 链接期强制隔离）
+
+```text
+  [Layer 1: 算法核心层 libmphys.a]         100% 纯物理 C++17，零渲染/零 SDL3 依赖
+                 ▲
+                 │ 只读读取仿真状态
+  [Layer 2: 场景适配层 mphys_vis_scene]    vis/src/scene_runner.cpp（无 <SDL3/SDL.h>）
+                 │ 生成后端无关快照 FrameSnapshot
+                 ▼
+  [渲染契约: vis/include/mphys_vis/]       render_snapshot.hpp + render_backend.hpp（纯数据与接口）
+                 ▲
+                 │ 实现 IRenderBackend
+  [Layer 3: SDL3 后端 mphys_vis_sdl3]      vis/src/sdl3_backend.cpp（唯一 #include <SDL3/SDL.h>，无 mphys 物理头）
+```
+
+> 未来若需替换为 **Vulkan / Metal / OpenGL ES / ImGui** 渲染后端，只需实现 `IRenderBackend` 替换 `sdl3_backend`，算法层与场景适配层零改动。
+
+### 编译、交互快捷键与无头截图
+
+```bash
+# 安装 SDL3（Debian/Ubuntu）
+sudo apt-get install -y libsdl3-dev pkg-config
+
+# 编译（自动检测 SDL3 并生成 physics_vis）
+cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+
+# 交互模式运行（1-5 切场景，Space 暂停，N 单步，R 重置，WASD/方向键 旋转 3D 相机，ESC 退出）
+./build/physics_vis
+
+# 无头离屏截图模式（无需 X11/Wayland 显示器）
+./build/physics_vis --capture 1 --frames 120 --out scene1.bmp
+```
+
+### 5 大场景 SDL3 实测截图预览
+
+| Scene 1：2D 100:1 大质量比堆叠（PGS / TGS 坍塌 vs AVBD 稳立） | Scene 2：2D 20 节 100:1 摆链（PGS 拉断 vs TGS/XPBD/AVBD） |
+| --- | --- |
+| ![Scene 1](docs/vis/scene1_2d_stack_100to1.png) | ![Scene 2](docs/vis/scene2_2d_chain_100to1.png) |
+
+| Scene 3：16×16 布料 LRA + 胶囊体防穿插对比 | Scene 4：3D 5 层 50:1 堆叠（3D TGS 倾斜 vs 3D AVBD 稳立） |
+| --- | --- |
+| ![Scene 3](docs/vis/scene3_2d_cloth_lra.png) | ![Scene 4](docs/vis/scene4_3d_stack_50to1.png) |
+
+**Scene 5：3D 16×16 侧风布料（SoA/NEON 12 色批）+ LRA + 倾斜 3D 胶囊体零穿透**
+
+![Scene 5](docs/vis/scene5_3d_cloth_capsule.png)

@@ -1,0 +1,652 @@
+#include "sdl3_backend.hpp"
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <vector>
+
+namespace mphys_vis {
+
+namespace {
+
+constexpr float kPiF = 3.14159265358979323846f;
+
+inline SDL_FColor toFColor(const ColorRGBA& c, float scale = 1.0f) {
+    return {
+        std::min(1.0f, (static_cast<float>(c.r) / 255.0f) * scale),
+        std::min(1.0f, (static_cast<float>(c.g) / 255.0f) * scale),
+        std::min(1.0f, (static_cast<float>(c.b) / 255.0f) * scale),
+        static_cast<float>(c.a) / 255.0f
+    };
+}
+
+inline void setColor(SDL_Renderer* r, const ColorRGBA& c) {
+    SDL_SetRenderDrawColor(r, c.r, c.g, c.b, c.a);
+}
+
+// ---------------- Minimal 5x7 Bitmap Font (zero external font deps) ----------------
+const uint8_t* glyph5x7(char rawCh) {
+    char ch = static_cast<char>(std::toupper(static_cast<unsigned char>(rawCh)));
+    static const uint8_t kSpace[7] = {0,0,0,0,0,0,0};
+    switch (ch) {
+        case '0': { static const uint8_t g[7]={0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}; return g; }
+        case '1': { static const uint8_t g[7]={0x04,0x0C,0x04,0x04,0x04,0x04,0x0E}; return g; }
+        case '2': { static const uint8_t g[7]={0x0E,0x11,0x01,0x02,0x04,0x08,0x1F}; return g; }
+        case '3': { static const uint8_t g[7]={0x1E,0x01,0x01,0x0E,0x01,0x01,0x1E}; return g; }
+        case '4': { static const uint8_t g[7]={0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}; return g; }
+        case '5': { static const uint8_t g[7]={0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E}; return g; }
+        case '6': { static const uint8_t g[7]={0x0E,0x10,0x10,0x1E,0x11,0x11,0x0E}; return g; }
+        case '7': { static const uint8_t g[7]={0x1F,0x01,0x02,0x04,0x08,0x08,0x08}; return g; }
+        case '8': { static const uint8_t g[7]={0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}; return g; }
+        case '9': { static const uint8_t g[7]={0x0E,0x11,0x11,0x0F,0x01,0x01,0x0E}; return g; }
+        case 'A': { static const uint8_t g[7]={0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}; return g; }
+        case 'B': { static const uint8_t g[7]={0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}; return g; }
+        case 'C': { static const uint8_t g[7]={0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}; return g; }
+        case 'D': { static const uint8_t g[7]={0x1C,0x12,0x11,0x11,0x11,0x12,0x1C}; return g; }
+        case 'E': { static const uint8_t g[7]={0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}; return g; }
+        case 'F': { static const uint8_t g[7]={0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}; return g; }
+        case 'G': { static const uint8_t g[7]={0x0E,0x11,0x10,0x17,0x11,0x11,0x0E}; return g; }
+        case 'H': { static const uint8_t g[7]={0x11,0x11,0x11,0x1F,0x11,0x11,0x11}; return g; }
+        case 'I': { static const uint8_t g[7]={0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}; return g; }
+        case 'J': { static const uint8_t g[7]={0x07,0x02,0x02,0x02,0x02,0x12,0x0C}; return g; }
+        case 'K': { static const uint8_t g[7]={0x11,0x12,0x14,0x18,0x14,0x12,0x11}; return g; }
+        case 'L': { static const uint8_t g[7]={0x10,0x10,0x10,0x10,0x10,0x10,0x1F}; return g; }
+        case 'M': { static const uint8_t g[7]={0x11,0x1B,0x15,0x15,0x11,0x11,0x11}; return g; }
+        case 'N': { static const uint8_t g[7]={0x11,0x19,0x15,0x13,0x11,0x11,0x11}; return g; }
+        case 'O': { static const uint8_t g[7]={0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}; return g; }
+        case 'P': { static const uint8_t g[7]={0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}; return g; }
+        case 'Q': { static const uint8_t g[7]={0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}; return g; }
+        case 'R': { static const uint8_t g[7]={0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}; return g; }
+        case 'S': { static const uint8_t g[7]={0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}; return g; }
+        case 'T': { static const uint8_t g[7]={0x1F,0x04,0x04,0x04,0x04,0x04,0x04}; return g; }
+        case 'U': { static const uint8_t g[7]={0x11,0x11,0x11,0x11,0x11,0x11,0x0E}; return g; }
+        case 'V': { static const uint8_t g[7]={0x11,0x11,0x11,0x11,0x11,0x0A,0x04}; return g; }
+        case 'W': { static const uint8_t g[7]={0x11,0x11,0x11,0x15,0x15,0x1B,0x11}; return g; }
+        case 'X': { static const uint8_t g[7]={0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}; return g; }
+        case 'Y': { static const uint8_t g[7]={0x11,0x11,0x0A,0x04,0x04,0x04,0x04}; return g; }
+        case 'Z': { static const uint8_t g[7]={0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}; return g; }
+        case ':': { static const uint8_t g[7]={0x00,0x04,0x04,0x00,0x04,0x04,0x00}; return g; }
+        case '.': { static const uint8_t g[7]={0x00,0x00,0x00,0x00,0x00,0x0C,0x0C}; return g; }
+        case ',': { static const uint8_t g[7]={0x00,0x00,0x00,0x00,0x04,0x04,0x08}; return g; }
+        case '-': { static const uint8_t g[7]={0x00,0x00,0x00,0x1F,0x00,0x00,0x00}; return g; }
+        case '+': { static const uint8_t g[7]={0x00,0x04,0x04,0x1F,0x04,0x04,0x00}; return g; }
+        case '/': { static const uint8_t g[7]={0x01,0x02,0x02,0x04,0x08,0x08,0x10}; return g; }
+        case '%': { static const uint8_t g[7]={0x19,0x1A,0x02,0x04,0x08,0x0B,0x13}; return g; }
+        case '(': { static const uint8_t g[7]={0x02,0x04,0x08,0x08,0x08,0x04,0x02}; return g; }
+        case ')': { static const uint8_t g[7]={0x08,0x04,0x02,0x02,0x02,0x04,0x08}; return g; }
+        case '[': { static const uint8_t g[7]={0x0E,0x08,0x08,0x08,0x08,0x08,0x0E}; return g; }
+        case ']': { static const uint8_t g[7]={0x0E,0x02,0x02,0x02,0x02,0x02,0x0E}; return g; }
+        case '=': { static const uint8_t g[7]={0x00,0x00,0x1F,0x00,0x1F,0x00,0x00}; return g; }
+        case '>': { static const uint8_t g[7]={0x08,0x04,0x02,0x01,0x02,0x04,0x08}; return g; }
+        case '<': { static const uint8_t g[7]={0x02,0x04,0x08,0x10,0x08,0x04,0x02}; return g; }
+        case '^': { static const uint8_t g[7]={0x04,0x0A,0x11,0x00,0x00,0x00,0x00}; return g; }
+        case '_': { static const uint8_t g[7]={0x00,0x00,0x00,0x00,0x00,0x00,0x1F}; return g; }
+        case '!': { static const uint8_t g[7]={0x04,0x04,0x04,0x04,0x04,0x00,0x04}; return g; }
+        case '|': { static const uint8_t g[7]={0x04,0x04,0x04,0x04,0x04,0x04,0x04}; return g; }
+        default:  return kSpace;
+    }
+}
+
+void drawText(SDL_Renderer* r, float x, float y, const std::string& text,
+              const ColorRGBA& col, int scale = 1) {
+    setColor(r, col);
+    const float s = static_cast<float>(scale);
+    float cx = x;
+    for (char ch : text) {
+        const uint8_t* rows = glyph5x7(ch);
+        for (int row = 0; row < 7; ++row) {
+            uint8_t bits = rows[row];
+            for (int colBit = 0; colBit < 5; ++colBit) {
+                if (bits & (1u << (4 - colBit))) {
+                    SDL_FRect px{cx + static_cast<float>(colBit) * s, y + static_cast<float>(row) * s, s, s};
+                    SDL_RenderFillRect(r, &px);
+                }
+            }
+        }
+        cx += 6.0f * s;
+    }
+}
+
+float textWidth(const std::string& text, int scale = 1) {
+    return static_cast<float>(text.size()) * 6.0f * static_cast<float>(scale);
+}
+
+// ---------------- Self-contained 3D math for backend projection ----------------
+struct V3 {
+    float x, y, z;
+    V3 operator+(const V3& o) const { return {x + o.x, y + o.y, z + o.z}; }
+    V3 operator-(const V3& o) const { return {x - o.x, y - o.y, z - o.z}; }
+    V3 operator*(float s) const { return {x * s, y * s, z * s}; }
+};
+
+inline float dot3(const V3& a, const V3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline V3 cross3f(const V3& a, const V3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+inline V3 norm3(const V3& a) {
+    float l = std::sqrt(dot3(a, a));
+    return (l > 1e-6f) ? (a * (1.0f / l)) : V3{0.0f, 1.0f, 0.0f};
+}
+inline V3 rotateQuat(const Quatf& q, const V3& v) {
+    V3 qv{q.x, q.y, q.z};
+    V3 t = cross3f(qv, v) * 2.0f;
+    return v + t * q.w + cross3f(qv, t);
+}
+
+void drawFilledQuad(SDL_Renderer* r, const Float2 pts[4], const ColorRGBA& fill) {
+    SDL_FColor fc = toFColor(fill);
+    SDL_Vertex v[4];
+    for (int i = 0; i < 4; ++i) {
+        v[i].position = {pts[i].x, pts[i].y};
+        v[i].color = fc;
+        v[i].tex_coord = {0.0f, 0.0f};
+    }
+    const int indices[6] = {0, 1, 2, 0, 2, 3};
+    SDL_RenderGeometry(r, nullptr, v, 4, indices, 6);
+}
+
+void drawThickLine(SDL_Renderer* r, Float2 a, Float2 b, const ColorRGBA& col, float thickness) {
+    if (thickness <= 1.2f) {
+        setColor(r, col);
+        SDL_RenderLine(r, a.x, a.y, b.x, b.y);
+        return;
+    }
+    float dx = b.x - a.x, dy = b.y - a.y;
+    float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1e-4f) return;
+    float hw = thickness * 0.5f;
+    float nx = -dy / len * hw;
+    float ny =  dx / len * hw;
+    Float2 q[4] = {{a.x + nx, a.y + ny}, {b.x + nx, b.y + ny}, {b.x - nx, b.y - ny}, {a.x - nx, a.y - ny}};
+    drawFilledQuad(r, q, col);
+}
+
+void drawCircle2D(SDL_Renderer* r, Float2 c, float radPx, const ColorRGBA& fill, const ColorRGBA& out) {
+    constexpr int kSeg = 32;
+    SDL_FColor fc = toFColor(fill);
+    SDL_Vertex verts[kSeg + 1];
+    verts[0].position = {c.x, c.y};
+    verts[0].color = fc;
+    verts[0].tex_coord = {0, 0};
+    for (int i = 0; i < kSeg; ++i) {
+        float ang = 2.0f * kPiF * static_cast<float>(i) / static_cast<float>(kSeg);
+        verts[i + 1].position = {c.x + std::cos(ang) * radPx, c.y + std::sin(ang) * radPx};
+        verts[i + 1].color = fc;
+        verts[i + 1].tex_coord = {0, 0};
+    }
+    int idx[kSeg * 3];
+    for (int i = 0; i < kSeg; ++i) {
+        idx[i * 3 + 0] = 0;
+        idx[i * 3 + 1] = i + 1;
+        idx[i * 3 + 2] = (i + 1) % kSeg + 1;
+    }
+    SDL_RenderGeometry(r, nullptr, verts, kSeg + 1, idx, kSeg * 3);
+
+    setColor(r, out);
+    for (int i = 0; i < kSeg; ++i) {
+        const auto& p0 = verts[i + 1].position;
+        const auto& p1 = verts[(i + 1) % kSeg + 1].position;
+        SDL_RenderLine(r, p0.x, p0.y, p1.x, p1.y);
+    }
+}
+
+void renderPanel2D(SDL_Renderer* r, const ViewportPanel& vp, const SDL_Rect& rect) {
+    const float scale = static_cast<float>(rect.h) / std::max(0.1f, vp.cam2DViewHeight);
+    const float cx = static_cast<float>(rect.x) + static_cast<float>(rect.w) * 0.5f;
+    const float cy = static_cast<float>(rect.y) + static_cast<float>(rect.h) * 0.5f;
+
+    auto toScreen = [&](Float2 w) -> Float2 {
+        return {
+            cx + (w.x - vp.cam2DCenter.x) * scale,
+            cy - (w.y - vp.cam2DCenter.y) * scale
+        };
+    };
+
+    // Subtle world grid
+    if (vp.drawGrid2D) {
+        float halfW = (static_cast<float>(rect.w) * 0.5f) / scale;
+        float halfH = vp.cam2DViewHeight * 0.5f;
+        float step = (vp.cam2DViewHeight > 20.0f) ? 5.0f : (vp.cam2DViewHeight > 6.0f ? 1.0f : 0.25f);
+        setColor(r, {28, 38, 56, 255});
+        for (float gx = std::floor((vp.cam2DCenter.x - halfW) / step) * step;
+             gx <= vp.cam2DCenter.x + halfW; gx += step) {
+            Float2 a = toScreen({gx, vp.cam2DCenter.y - halfH});
+            Float2 b = toScreen({gx, vp.cam2DCenter.y + halfH});
+            SDL_RenderLine(r, a.x, a.y, b.x, b.y);
+        }
+        for (float gy = std::floor((vp.cam2DCenter.y - halfH) / step) * step;
+             gy <= vp.cam2DCenter.y + halfH; gy += step) {
+            Float2 a = toScreen({vp.cam2DCenter.x - halfW, gy});
+            Float2 b = toScreen({vp.cam2DCenter.x + halfW, gy});
+            SDL_RenderLine(r, a.x, a.y, b.x, b.y);
+        }
+    }
+
+    // Boxes
+    for (const auto& box : vp.boxes2D) {
+        float c = std::cos(box.angleRad);
+        float s = std::sin(box.angleRad);
+        const Float2 loc[4] = {
+            {-box.halfExtents.x, -box.halfExtents.y},
+            { box.halfExtents.x, -box.halfExtents.y},
+            { box.halfExtents.x,  box.halfExtents.y},
+            {-box.halfExtents.x,  box.halfExtents.y}
+        };
+        Float2 sc[4];
+        for (int i = 0; i < 4; ++i) {
+            Float2 w{box.center.x + c * loc[i].x - s * loc[i].y,
+                     box.center.y + s * loc[i].x + c * loc[i].y};
+            sc[i] = toScreen(w);
+        }
+        drawFilledQuad(r, sc, box.fill);
+        setColor(r, box.outline);
+        for (int i = 0; i < 4; ++i) {
+            SDL_RenderLine(r, sc[i].x, sc[i].y, sc[(i + 1) % 4].x, sc[(i + 1) % 4].y);
+        }
+    }
+
+    // Circles
+    for (const auto& cir : vp.circles2D) {
+        drawCircle2D(r, toScreen(cir.center), std::max(2.0f, cir.radius * scale), cir.fill, cir.outline);
+    }
+
+    // Lines
+    for (const auto& ln : vp.lines2D) {
+        drawThickLine(r, toScreen(ln.a), toScreen(ln.b), ln.color, ln.thickness);
+    }
+}
+
+void renderPanel3D(SDL_Renderer* r, const ViewportPanel& vp, const SDL_Rect& rect) {
+    const auto& cam = vp.cam3D;
+    V3 target{cam.target.x, cam.target.y, cam.target.z};
+    float cy = std::cos(cam.yawRad), sy = std::sin(cam.yawRad);
+    float cp = std::cos(cam.pitchRad), sp = std::sin(cam.pitchRad);
+    V3 eye{
+        target.x + cam.distance * cp * sy,
+        target.y + cam.distance * sp,
+        target.z + cam.distance * cp * cy
+    };
+    V3 fwd = norm3(target - eye);
+    V3 right = norm3(cross3f(fwd, V3{0.0f, 1.0f, 0.0f}));
+    V3 up = cross3f(right, fwd);
+
+    float fovRad = cam.fovDeg * kPiF / 180.0f;
+    float focal = (static_cast<float>(rect.h) * 0.5f) / std::tan(fovRad * 0.5f);
+    float midX = static_cast<float>(rect.x) + static_cast<float>(rect.w) * 0.5f;
+    float midY = static_cast<float>(rect.y) + static_cast<float>(rect.h) * 0.5f;
+
+    auto project = [&](const V3& p, Float2& out2, float& zCam) -> bool {
+        V3 d = p - eye;
+        zCam = dot3(d, fwd);
+        if (zCam < 0.05f) return false;
+        float xCam = dot3(d, right);
+        float yCam = dot3(d, up);
+        out2.x = midX + (xCam * focal) / zCam;
+        out2.y = midY - (yCam * focal) / zCam;
+        return true;
+    };
+
+    // 3D Ground grid
+    if (vp.drawGroundGrid3D) {
+        setColor(r, {34, 46, 68, 255});
+        const float gridExt = (cam.distance > 6.0f) ? 6.0f : 2.0f;
+        const float step = (cam.distance > 6.0f) ? 1.0f : 0.25f;
+        for (float g = -gridExt; g <= gridExt + 1e-4f; g += step) {
+            Float2 a2, b2; float za, zb;
+            if (project({g, vp.groundY, -gridExt}, a2, za) && project({g, vp.groundY, gridExt}, b2, zb))
+                SDL_RenderLine(r, a2.x, a2.y, b2.x, b2.y);
+            if (project({-gridExt, vp.groundY, g}, a2, za) && project({gridExt, vp.groundY, g}, b2, zb))
+                SDL_RenderLine(r, a2.x, a2.y, b2.x, b2.y);
+        }
+    }
+
+    struct RenderTri {
+        Float2 p[3];
+        float depth;
+        SDL_FColor col;
+        bool wire;
+        ColorRGBA wireCol;
+    };
+    std::vector<RenderTri> tris;
+    tris.reserve(1024);
+
+    const V3 lightDir = norm3({0.45f, 0.82f, 0.35f});
+
+    auto pushTri = [&](const V3& a, const V3& b, const V3& c, const ColorRGBA& baseCol,
+                       bool cullBackface, bool drawWire, const ColorRGBA& wireCol) {
+        V3 n = norm3(cross3f(b - a, c - a));
+        V3 viewDir = norm3(eye - ((a + b + c) * (1.0f / 3.0f)));
+        float ndv = dot3(n, viewDir);
+        if (cullBackface && ndv < -0.02f) return;
+
+        Float2 s0, s1, s2;
+        float z0, z1, z2;
+        if (!project(a, s0, z0) || !project(b, s1, z1) || !project(c, s2, z2)) return;
+
+        float ndl = cullBackface ? std::max(0.0f, dot3(n, lightDir)) : std::abs(dot3(n, lightDir));
+        float shade = 0.36f + 0.64f * ndl;
+        tris.push_back({{s0, s1, s2}, (z0 + z1 + z2) / 3.0f, toFColor(baseCol, shade), drawWire, wireCol});
+    };
+
+    // 1. 3D Boxes (6 faces = 12 triangles, outward CCW winding)
+    for (const auto& box : vp.boxes3D) {
+        V3 c{box.center.x, box.center.y, box.center.z};
+        float hx = box.halfExtents.x, hy = box.halfExtents.y, hz = box.halfExtents.z;
+        const V3 local[8] = {
+            {-hx,-hy,-hz}, { hx,-hy,-hz}, { hx, hy,-hz}, {-hx, hy,-hz},
+            {-hx,-hy, hz}, { hx,-hy, hz}, { hx, hy, hz}, {-hx, hy, hz}
+        };
+        V3 wv[8];
+        for (int i = 0; i < 8; ++i) wv[i] = c + rotateQuat(box.rot, local[i]);
+
+        const int faces[6][4] = {
+            {4, 5, 6, 7}, // +Z
+            {1, 0, 3, 2}, // -Z
+            {5, 1, 2, 6}, // +X
+            {0, 4, 7, 3}, // -X
+            {7, 6, 2, 3}, // +Y
+            {0, 1, 5, 4}  // -Y
+        };
+        for (int f = 0; f < 6; ++f) {
+            pushTri(wv[faces[f][0]], wv[faces[f][1]], wv[faces[f][2]], box.fill, true, false, box.wire);
+            pushTri(wv[faces[f][0]], wv[faces[f][2]], wv[faces[f][3]], box.fill, true, false, box.wire);
+        }
+    }
+
+    // 2. 3D Capsules (cylinder + 2 hemispherical endcaps)
+    for (const auto& cap : vp.capsules3D) {
+        V3 A{cap.a.x, cap.a.y, cap.a.z};
+        V3 B{cap.b.x, cap.b.y, cap.b.z};
+        V3 axis = norm3(B - A);
+        V3 ref = (std::abs(axis.x) < 0.8f) ? V3{1.0f, 0.0f, 0.0f} : V3{0.0f, 1.0f, 0.0f};
+        V3 u = norm3(cross3f(axis, ref));
+        V3 v = cross3f(axis, u);
+
+        constexpr int kSeg = 18;
+        constexpr int kRings = 4;
+        // Cylinder barrel
+        for (int i = 0; i < kSeg; ++i) {
+            float a0 = 2.0f * kPiF * static_cast<float>(i) / kSeg;
+            float a1 = 2.0f * kPiF * static_cast<float>(i + 1) / kSeg;
+            V3 d0 = u * std::cos(a0) + v * std::sin(a0);
+            V3 d1 = u * std::cos(a1) + v * std::sin(a1);
+            V3 p00 = A + d0 * cap.radius;
+            V3 p01 = A + d1 * cap.radius;
+            V3 p10 = B + d0 * cap.radius;
+            V3 p11 = B + d1 * cap.radius;
+            pushTri(p00, p10, p11, cap.fill, true, false, cap.wire);
+            pushTri(p00, p11, p01, cap.fill, true, false, cap.wire);
+        }
+        // Hemispherical caps at A (-axis) and B (+axis)
+        auto addHemi = [&](const V3& center, const V3& poleDir, bool flipWinding) {
+            for (int rIdx = 0; rIdx < kRings; ++rIdx) {
+                float phi0 = (0.5f * kPiF) * static_cast<float>(rIdx) / kRings;
+                float phi1 = (0.5f * kPiF) * static_cast<float>(rIdx + 1) / kRings;
+                float c0 = std::cos(phi0), s0 = std::sin(phi0);
+                float c1 = std::cos(phi1), s1 = std::sin(phi1);
+                for (int i = 0; i < kSeg; ++i) {
+                    float a0 = 2.0f * kPiF * static_cast<float>(i) / kSeg;
+                    float a1 = 2.0f * kPiF * static_cast<float>(i + 1) / kSeg;
+                    V3 d0 = u * std::cos(a0) + v * std::sin(a0);
+                    V3 d1 = u * std::cos(a1) + v * std::sin(a1);
+                    V3 q00 = center + (d0 * c0 + poleDir * s0) * cap.radius;
+                    V3 q01 = center + (d1 * c0 + poleDir * s0) * cap.radius;
+                    V3 q10 = center + (d0 * c1 + poleDir * s1) * cap.radius;
+                    V3 q11 = center + (d1 * c1 + poleDir * s1) * cap.radius;
+                    if (!flipWinding) {
+                        pushTri(q00, q10, q11, cap.fill, true, false, cap.wire);
+                        pushTri(q00, q11, q01, cap.fill, true, false, cap.wire);
+                    } else {
+                        pushTri(q00, q11, q10, cap.fill, true, false, cap.wire);
+                        pushTri(q00, q01, q11, cap.fill, true, false, cap.wire);
+                    }
+                }
+            }
+        };
+        addHemi(B, axis, false);
+        addHemi(A, axis * -1.0f, true);
+    }
+
+    // 3. 3D Cloth / Mesh triangles
+    for (const auto& t : vp.triangles3D) {
+        pushTri({t.a.x, t.a.y, t.a.z}, {t.b.x, t.b.y, t.b.z}, {t.c.x, t.c.y, t.c.z},
+                t.color, false, t.drawWire, t.wireColor);
+    }
+
+    // Painter's algorithm: sort far-to-near
+    std::sort(tris.begin(), tris.end(), [](const RenderTri& a, const RenderTri& b) {
+        return a.depth > b.depth;
+    });
+
+    for (const auto& t : tris) {
+        SDL_Vertex v[3];
+        for (int i = 0; i < 3; ++i) {
+            v[i].position = {t.p[i].x, t.p[i].y};
+            v[i].color = t.col;
+            v[i].tex_coord = {0, 0};
+        }
+        SDL_RenderGeometry(r, nullptr, v, 3, nullptr, 0);
+        if (t.wire) {
+            setColor(r, t.wireCol);
+            SDL_RenderLine(r, t.p[0].x, t.p[0].y, t.p[1].x, t.p[1].y);
+            SDL_RenderLine(r, t.p[1].x, t.p[1].y, t.p[2].x, t.p[2].y);
+            SDL_RenderLine(r, t.p[2].x, t.p[2].y, t.p[0].x, t.p[0].y);
+        }
+    }
+
+    // Clean outer edges for 3D boxes (no diagonal face seams)
+    for (const auto& box : vp.boxes3D) {
+        V3 c{box.center.x, box.center.y, box.center.z};
+        float hx = box.halfExtents.x, hy = box.halfExtents.y, hz = box.halfExtents.z;
+        const V3 local[8] = {
+            {-hx,-hy,-hz}, { hx,-hy,-hz}, { hx, hy,-hz}, {-hx, hy,-hz},
+            {-hx,-hy, hz}, { hx,-hy, hz}, { hx, hy, hz}, {-hx, hy, hz}
+        };
+        V3 wv[8];
+        for (int i = 0; i < 8; ++i) wv[i] = c + rotateQuat(box.rot, local[i]);
+        const int edges[12][2] = {
+            {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}
+        };
+        setColor(r, box.wire);
+        for (int e = 0; e < 12; ++e) {
+            Float2 a2, b2; float za, zb;
+            if (project(wv[edges[e][0]], a2, za) && project(wv[edges[e][1]], b2, zb)) {
+                SDL_RenderLine(r, a2.x, a2.y, b2.x, b2.y);
+            }
+        }
+    }
+
+    // Extra 3D overlay lines (e.g. pinned cloth bar)
+    for (const auto& ln : vp.lines3D) {
+        Float2 a2, b2; float za, zb;
+        if (project({ln.a.x, ln.a.y, ln.a.z}, a2, za) && project({ln.b.x, ln.b.y, ln.b.z}, b2, zb)) {
+            drawThickLine(r, a2, b2, ln.color, 3.0f);
+        }
+    }
+}
+
+} // namespace
+
+bool SDL3Backend::initWindow(const std::string& title, int width, int height) {
+    shutdown();
+    width_ = width;
+    height_ = height;
+    offscreen_ = false;
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        std::cerr << "SDL_Init failed: " << SDL_GetError() << "\n";
+        return false;
+    }
+    window_ = SDL_CreateWindow(title.c_str(), width, height, SDL_WINDOW_RESIZABLE);
+    if (!window_) {
+        std::cerr << "SDL_CreateWindow failed: " << SDL_GetError() << "\n";
+        return false;
+    }
+    renderer_ = SDL_CreateRenderer(window_, nullptr);
+    if (!renderer_) {
+        std::cerr << "SDL_CreateRenderer failed: " << SDL_GetError() << "\n";
+        return false;
+    }
+    SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+    return true;
+}
+
+bool SDL3Backend::initOffscreen(int width, int height) {
+    shutdown();
+    width_ = width;
+    height_ = height;
+    offscreen_ = true;
+    surface_ = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
+    if (!surface_) {
+        std::cerr << "SDL_CreateSurface failed: " << SDL_GetError() << "\n";
+        return false;
+    }
+    renderer_ = SDL_CreateSoftwareRenderer(surface_);
+    if (!renderer_) {
+        std::cerr << "SDL_CreateSoftwareRenderer failed: " << SDL_GetError() << "\n";
+        return false;
+    }
+    SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+    return true;
+}
+
+void SDL3Backend::shutdown() {
+    if (renderer_) { SDL_DestroyRenderer(renderer_); renderer_ = nullptr; }
+    if (surface_)  { SDL_DestroySurface(surface_);   surface_  = nullptr; }
+    if (window_)   { SDL_DestroyWindow(window_);     window_   = nullptr; }
+    if (!offscreen_) { SDL_Quit(); }
+}
+
+std::vector<InputAction> SDL3Backend::pollEvents() {
+    std::vector<InputAction> actions;
+    if (offscreen_) return actions;
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_EVENT_QUIT) {
+            actions.push_back(InputAction::Quit);
+        } else if (ev.type == SDL_EVENT_KEY_DOWN) {
+            switch (ev.key.key) {
+                case SDLK_ESCAPE: actions.push_back(InputAction::Quit); break;
+                case SDLK_1:      actions.push_back(InputAction::SelectScene1); break;
+                case SDLK_2:      actions.push_back(InputAction::SelectScene2); break;
+                case SDLK_3:      actions.push_back(InputAction::SelectScene3); break;
+                case SDLK_4:      actions.push_back(InputAction::SelectScene4); break;
+                case SDLK_5:      actions.push_back(InputAction::SelectScene5); break;
+                case SDLK_SPACE:  actions.push_back(InputAction::TogglePause); break;
+                case SDLK_N:      actions.push_back(InputAction::SingleStep); break;
+                case SDLK_R:      actions.push_back(InputAction::ResetScene); break;
+                case SDLK_A:
+                case SDLK_LEFT:   actions.push_back(InputAction::CamYawLeft); break;
+                case SDLK_D:
+                case SDLK_RIGHT:  actions.push_back(InputAction::CamYawRight); break;
+                case SDLK_W:
+                case SDLK_UP:     actions.push_back(InputAction::CamPitchUp); break;
+                case SDLK_S:
+                case SDLK_DOWN:   actions.push_back(InputAction::CamPitchDown); break;
+                default: break;
+            }
+        }
+    }
+    return actions;
+}
+
+void SDL3Backend::render(const FrameSnapshot& snap) {
+    if (!renderer_) return;
+    int W = width_, H = height_;
+    if (window_) SDL_GetWindowSize(window_, &W, &H);
+
+    // Clear full background
+    setColor(renderer_, {15, 20, 30, 255});
+    SDL_RenderClear(renderer_);
+
+    // Top Header Bar
+    SDL_FRect headerRect{0.0f, 0.0f, static_cast<float>(W), 44.0f};
+    setColor(renderer_, {20, 28, 42, 255});
+    SDL_RenderFillRect(renderer_, &headerRect);
+    setColor(renderer_, {45, 59, 82, 255});
+    SDL_RenderLine(renderer_, 0.0f, 43.0f, static_cast<float>(W), 43.0f);
+    drawText(renderer_, 16.0f, 15.0f, snap.headerTitle, {241, 245, 249, 255}, 2);
+
+    // Render each viewport panel
+    for (const auto& vp : snap.panels) {
+        SDL_Rect rect{
+            static_cast<int>(std::round(vp.normX * static_cast<float>(W))) + 4,
+            static_cast<int>(std::round(vp.normY * static_cast<float>(H))) + 4,
+            static_cast<int>(std::round(vp.normW * static_cast<float>(W))) - 8,
+            static_cast<int>(std::round(vp.normH * static_cast<float>(H))) - 8
+        };
+
+        SDL_SetRenderClipRect(renderer_, &rect);
+
+        // Panel backdrop
+        SDL_FRect pf{static_cast<float>(rect.x), static_cast<float>(rect.y),
+                     static_cast<float>(rect.w), static_cast<float>(rect.h)};
+        setColor(renderer_, {21, 28, 42, 255});
+        SDL_RenderFillRect(renderer_, &pf);
+
+        if (vp.is3D) renderPanel3D(renderer_, vp, rect);
+        else         renderPanel2D(renderer_, vp, rect);
+
+        // Panel title bar & badge
+        SDL_FRect titleBg{static_cast<float>(rect.x), static_cast<float>(rect.y),
+                          static_cast<float>(rect.w), 30.0f};
+        setColor(renderer_, {15, 22, 34, 225});
+        SDL_RenderFillRect(renderer_, &titleBg);
+        drawText(renderer_, static_cast<float>(rect.x + 10), static_cast<float>(rect.y + 8),
+                 vp.title, {248, 250, 252, 255}, 2);
+
+        if (!vp.badge.empty()) {
+            float bw = textWidth(vp.badge, 1) + 14.0f;
+            SDL_FRect badgeRect{static_cast<float>(rect.x + rect.w) - bw - 8.0f,
+                                static_cast<float>(rect.y + 6), bw, 18.0f};
+            setColor(renderer_, vp.badgeColor);
+            SDL_RenderFillRect(renderer_, &badgeRect);
+            drawText(renderer_, badgeRect.x + 7.0f, badgeRect.y + 6.0f, vp.badge, {15, 20, 30, 255}, 1);
+        }
+
+        // HUD metrics box (bottom-left inside panel)
+        if (!vp.hudLines.empty()) {
+            float maxW = 0.0f;
+            for (const auto& hl : vp.hudLines) maxW = std::max(maxW, textWidth(hl.text, hl.scale));
+            float boxH = static_cast<float>(vp.hudLines.size()) * 13.0f + 12.0f;
+            SDL_FRect hudBg{static_cast<float>(rect.x + 8),
+                            static_cast<float>(rect.y + rect.h) - boxH - 8.0f,
+                            maxW + 16.0f, boxH};
+            setColor(renderer_, {12, 18, 28, 220});
+            SDL_RenderFillRect(renderer_, &hudBg);
+            setColor(renderer_, {51, 65, 85, 255});
+            SDL_RenderRect(renderer_, &hudBg);
+
+            float hy = hudBg.y + 6.0f;
+            for (const auto& hl : vp.hudLines) {
+                drawText(renderer_, hudBg.x + 8.0f, hy, hl.text, hl.color, hl.scale);
+                hy += 13.0f;
+            }
+        }
+
+        // Crisp panel border
+        setColor(renderer_, {48, 62, 86, 255});
+        SDL_RenderRect(renderer_, &pf);
+        SDL_SetRenderClipRect(renderer_, nullptr);
+    }
+
+    // Footer bar
+    SDL_FRect footerRect{0.0f, static_cast<float>(H - 28), static_cast<float>(W), 28.0f};
+    setColor(renderer_, {20, 28, 42, 255});
+    SDL_RenderFillRect(renderer_, &footerRect);
+    setColor(renderer_, {45, 59, 82, 255});
+    SDL_RenderLine(renderer_, 0.0f, static_cast<float>(H - 28), static_cast<float>(W), static_cast<float>(H - 28));
+    drawText(renderer_, 16.0f, static_cast<float>(H - 18), snap.footerHelp, {148, 163, 184, 255}, 1);
+
+    SDL_RenderPresent(renderer_);
+}
+
+bool SDL3Backend::saveBMP(const std::string& path) {
+    if (!surface_) return false;
+    return SDL_SaveBMP(surface_, path.c_str());
+}
+
+} // namespace mphys_vis

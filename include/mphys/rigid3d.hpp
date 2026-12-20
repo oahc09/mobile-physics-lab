@@ -3,6 +3,7 @@
 #include "mphys/math3d.hpp"
 #include <cstdint>
 #include <string>
+#include <memory>
 #include <vector>
 
 namespace mphys {
@@ -76,6 +77,23 @@ double contactSeparation3D(const std::vector<RigidBody3D>& bodies, const Contact
 double maxPenetration3D(const std::vector<RigidBody3D>& bodies);
 
 std::vector<RigidBody3D> makeStack3DScene(int layers, double heavyTopRatio);
+
+// Stateful per-frame 3D solver stepper (pure algorithm, zero rendering deps).
+class Solver3DStepper {
+public:
+    Solver3DStepper(Solver3DType type, int substeps = 4, int iters = 2);
+    ~Solver3DStepper();
+    Solver3DStepper(Solver3DStepper&&) noexcept;
+    Solver3DStepper& operator=(Solver3DStepper&&) noexcept;
+
+    void step(std::vector<RigidBody3D>& bodies, double dt);
+    void reset();
+    Solver3DType type() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 Stack3DBenchResult runStack3DBench(Solver3DType type, int layers, double heavyTopRatio,
                                    int frames = 150, double dt = 1.0 / 60.0);

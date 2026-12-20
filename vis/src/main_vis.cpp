@@ -1,0 +1,96 @@
+#include "mphys_vis/scene_runner.hpp"
+#include "sdl3_backend.hpp"
+
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <thread>
+
+int main(int argc, char** argv) {
+    int captureScene = 0;
+    int captureFrames = 120;
+    std::string captureOut;
+    int width = 1280;
+    int height = 720;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--capture" && i + 1 < argc) {
+            captureScene = std::atoi(argv[++i]);
+        } else if (arg == "--frames" && i + 1 < argc) {
+            captureFrames = std::atoi(argv[++i]);
+        } else if (arg == "--out" && i + 1 < argc) {
+            captureOut = argv[++i];
+        } else if (arg == "--width" && i + 1 < argc) {
+            width = std::atoi(argv[++i]);
+        } else if (arg == "--height" && i + 1 < argc) {
+            height = std::atoi(argv[++i]);
+        } else if (arg == "--help" || arg == "-h") {
+            std::cout << "Usage: physics_vis [--capture <1..5> --frames <N> --out <file.bmp>]\n";
+            return 0;
+        }
+    }
+
+    mphys_vis::SceneRunner runner;
+    mphys_vis::SDL3Backend backend;
+
+    // Headless offscreen capture mode (zero display server required)
+    if (captureScene >= 1 && captureScene <= 5) {
+        if (captureOut.empty()) captureOut = "scene" + std::to_string(captureScene) + ".bmp";
+        if (!backend.initOffscreen(width, height)) return 1;
+
+        runner.selectScene(captureScene);
+        for (int f = 0; f < captureFrames; ++f) {
+            runner.step(1.0 / 60.0);
+        }
+        auto snap = runner.buildSnapshot(width, height);
+        backend.render(snap);
+        if (!backend.saveBMP(captureOut)) {
+            std::cerr << "Failed to save BMP to " << captureOut << "\n";
+            return 1;
+        }
+        std::cout << "Captured scene " << captureScene << " at frame " << captureFrames
+                  << " -> " << captureOut << " (" << width << "x" << height << ")\n";
+        return 0;
+    }
+
+    // Interactive SDL3 window mode
+    if (!backend.initWindow("Mobile Physics Lab - SDL3 Visual Verification", width, height)) {
+        return 1;
+    }
+
+    bool running = true;
+    while (running) {
+        auto t0 = std::chrono::steady_clock::now();
+        for (auto act : backend.pollEvents()) {
+            switch (act) {
+                case mphys_vis::InputAction::Quit:         running = false; break;
+                case mphys_vis::InputAction::SelectScene1: runner.selectScene(1); break;
+                case mphys_vis::InputAction::SelectScene2: runner.selectScene(2); break;
+                case mphys_vis::InputAction::SelectScene3: runner.selectScene(3); break;
+                case mphys_vis::InputAction::SelectScene4: runner.selectScene(4); break;
+                case mphys_vis::InputAction::SelectScene5: runner.selectScene(5); break;
+                case mphys_vis::InputAction::TogglePause:  runner.togglePause(); break;
+                case mphys_vis::InputAction::SingleStep:   runner.step(1.0 / 60.0); break;
+                case mphys_vis::InputAction::ResetScene:   runner.reset(); break;
+                case mphys_vis::InputAction::CamYawLeft:   runner.adjustCamera(-0.12f, 0.0f); break;
+                case mphys_vis::InputAction::CamYawRight:  runner.adjustCamera( 0.12f, 0.0f); break;
+                case mphys_vis::InputAction::CamPitchUp:   runner.adjustCamera( 0.0f,  0.08f); break;
+                case mphys_vis::InputAction::CamPitchDown: runner.adjustCamera( 0.0f, -0.08f); break;
+                default: break;
+            }
+        }
+        if (!runner.isPaused()) {
+            runner.step(1.0 / 60.0);
+        }
+        backend.render(runner.buildSnapshot(width, height));
+
+        auto elapsed = std::chrono::steady_clock::now() - t0;
+        auto target = std::chrono::milliseconds(16);
+        if (elapsed < target) std::this_thread::sleep_for(target - elapsed);
+    }
+
+    backend.shutdown();
+    return 0;
+}

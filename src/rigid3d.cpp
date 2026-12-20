@@ -696,6 +696,41 @@ void stepAVBD3D(std::vector<RigidBody3D>& bodies,
 
 } // namespace
 
+
+struct Solver3DStepper::Impl {
+    Solver3DType type;
+    int substeps;
+    int iters;
+    std::map<CacheKey3D, CachedImp3D> tgsCache;
+    std::map<std::pair<int, int>, AVBDManifold3D> avbdManifolds;
+    bool xpbdFlip = false;
+};
+
+Solver3DStepper::Solver3DStepper(Solver3DType type, int substeps, int iters)
+    : impl_(std::make_unique<Impl>()) {
+    impl_->type = type;
+    impl_->substeps = substeps;
+    impl_->iters = iters;
+}
+
+Solver3DStepper::~Solver3DStepper() = default;
+Solver3DStepper::Solver3DStepper(Solver3DStepper&&) noexcept = default;
+Solver3DStepper& Solver3DStepper::operator=(Solver3DStepper&&) noexcept = default;
+
+void Solver3DStepper::reset() {
+    impl_->tgsCache.clear();
+    impl_->avbdManifolds.clear();
+    impl_->xpbdFlip = false;
+}
+
+Solver3DType Solver3DStepper::type() const { return impl_->type; }
+
+void Solver3DStepper::step(std::vector<RigidBody3D>& bodies, double dt) {
+    if (impl_->type == Solver3DType::TGS)       stepTGS3D(bodies, impl_->tgsCache, dt, impl_->substeps, impl_->iters);
+    else if (impl_->type == Solver3DType::XPBD) stepXPBD3D(bodies, impl_->xpbdFlip, dt, impl_->substeps, impl_->iters);
+    else                                        stepAVBD3D(bodies, impl_->avbdManifolds, dt, impl_->substeps, impl_->iters);
+}
+
 Stack3DBenchResult runStack3DBench(Solver3DType type, int layers, double heavyTopRatio,
                                    int frames, double dt) {
     auto bodies = makeStack3DScene(layers, heavyTopRatio);
