@@ -18,9 +18,16 @@ struct Cloth3DConfig {
     float bendCompliance = 0.002f;
     int substeps = 1;
     int iterations = 2;
+    bool pinTopRow = true;
     bool enableLRA = true;
     float lraMaxStretchRatio = 1.02f;
     bool enableCapsule = true;
+    bool enableFloor = false;
+    float floorY = 0.0f;
+    bool enableSelfCollision = false;
+    float selfThickness = 0.055f;
+    float maxSelfCorrVel = 3.0f;
+    bool startFolded = false;
     bool useNeon = true;
 };
 
@@ -37,7 +44,7 @@ struct Cloth3DMetrics {
     double avgFrameMicros = 0.0;
 };
 
-// 3D Cloth Simulator backed by SoA layout & graph-colored ARM NEON SIMD batches.
+// 3D Cloth Simulator backed by SoA layout, ARM NEON SIMD batches & spatial-hash self-collision.
 class Cloth3DSim {
 public:
     Cloth3DSim(const Cloth3DConfig& cfg, const Capsule3Df& capsule);
@@ -47,6 +54,7 @@ public:
     double maxEdgeStretch() const;
     double maxDropStretch() const;
     double maxCapsulePenetration() const;
+    double minNonAdjacentDistance() const;
 
     const ParticleSoA& particles() const { return p_; }
     const Cloth3DConfig& config() const { return cfg_; }
@@ -54,6 +62,7 @@ public:
 
 private:
     int idx(int r, int c) const { return r * cfg_.cols + c; }
+    void solveSelfCollision(float h);
 
     Cloth3DConfig cfg_;
     Capsule3Df capsule_;

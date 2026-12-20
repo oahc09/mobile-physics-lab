@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(mobile_physics_cpp VERSION 1.3.0 LANGUAGES CXX)
+project(mobile_physics_cpp VERSION 1.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,6 +33,8 @@ add_library(mphys STATIC
     src/cloth3d.cpp
     src/broadphase.cpp
     src/scheduling.cpp
+    src/softbody.cpp
+    src/cosserat.cpp
 )
 
 target_include_directories(mphys PUBLIC
@@ -71,7 +73,8 @@ add_mphys_test(test_solvers          tests/test_solvers.cpp)
 add_mphys_test(test_cloth            tests/test_cloth.cpp)
 add_mphys_test(test_neon             tests/test_neon.cpp)
 add_mphys_test(test_3d               tests/test_3d.cpp)
-add_mphys_test(test_broadphase_sched tests/test_broadphase_sched.cpp)
+add_mphys_test(test_broadphase_sched  tests/test_broadphase_sched.cpp)
+add_mphys_test(test_softbody_cosserat tests/test_softbody_cosserat.cpp)
 
 # ============================================================================
 # Layer 2 & 3: Decoupled Scene Adapter + Optional SDL3 Rendering Backend

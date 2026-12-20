@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace mphys {
 
@@ -13,17 +14,29 @@ Cloth3DSim::Cloth3DSim(const Cloth3DConfig& cfg, const Capsule3Df& capsule)
     const int dummyIdx = p_.paddedCount - 1; // Always static (invM == 0)
 
     const float width = static_cast<float>(cfg_.cols - 1) * cfg_.spacing;
+    const int halfR = cfg_.rows / 2;
     for (int r = 0; r < cfg_.rows; ++r) {
         for (int c = 0; c < cfg_.cols; ++c) {
             int id = idx(r, c);
             p_.px[id] = static_cast<float>(c) * cfg_.spacing - 0.5f * width;
-            // Start extended horizontally so gravity + lateral wind create strong 3D drape & tension
-            p_.py[id] = 1.6f;
-            p_.pz[id] = static_cast<float>(r) * cfg_.spacing;
+            if (cfg_.startFolded) {
+                if (r < halfR) {
+                    p_.py[id] = cfg_.floorY + 0.05f;
+                    p_.pz[id] = static_cast<float>(r) * cfg_.spacing;
+                } else {
+                    int rMir = (cfg_.rows - 1) - r;
+                    p_.py[id] = cfg_.floorY + 0.05f + std::max(cfg_.selfThickness * 1.4f, 0.09f);
+                    p_.pz[id] = static_cast<float>(rMir) * cfg_.spacing;
+                }
+            } else {
+                p_.py[id] = 1.6f;
+                p_.pz[id] = static_cast<float>(r) * cfg_.spacing;
+            }
             p_.prevX[id] = p_.px[id];
             p_.prevY[id] = p_.py[id];
             p_.prevZ[id] = p_.pz[id];
-            p_.invM[id] = (r == 0) ? 0.0f : (1.0f / cfg_.massPerVertex);
+            bool pinned = cfg_.pinTopRow && (r == 0);
+            p_.invM[id] = pinned ? 0.0f : (1.0f / cfg_.massPerVertex);
         }
     }
 
@@ -34,15 +47,7 @@ Cloth3DSim::Cloth3DSim(const Cloth3DConfig& cfg, const Capsule3Df& capsule)
         return std::sqrt(dx * dx + dy * dy + dz * dz);
     };
 
-    // Graph-colored independent batches (12 batches total):
-    // 0-1: Horizontal structural (even/odd c)
-    // 2-3: Vertical structural (even/odd r)
-    // 4-5: Shear diag1 (even/odd r)
-    // 6-7: Shear diag2 (even/odd r)
-    // 8-9: Horizontal bend skip-2 ((c/2)%2 == 0/1)
-    // 10-11: Vertical bend skip-2 ((r/2)%2 == 0/1)
     batches_.resize(12);
-
     for (int r = 0; r < cfg_.rows; ++r) {
         for (int c = 0; c < cfg_.cols; ++c) {
             if (c + 1 < cfg_.cols) {
@@ -74,13 +79,85 @@ Cloth3DSim::Cloth3DSim(const Cloth3DConfig& cfg, const Capsule3Df& capsule)
         batch.finalizePadding(dummyIdx);
     }
 
-    // Long-Range Attachments (LRA) from top pinned row
-    for (int r = 1; r < cfg_.rows; ++r) {
-        for (int c = 0; c < cfg_.cols; ++c) {
-            int anchor = idx(0, c);
-            int pIdx = idx(r, c);
-            float rest = distBetween(anchor, pIdx);
-            lra_.push_back({anchor, pIdx, rest * cfg_.lraMaxStretchRatio});
+    if (cfg_.pinTopRow) {
+        for (int r = 1; r < cfg_.rows; ++r) {
+            for (int c = 0; c < cfg_.cols; ++c) {
+                int anchor = idx(0, c);
+                int pIdx = idx(r, c);
+                float rest = distBetween(anchor, pIdx);
+                lra_.push_back({anchor, pIdx, rest * cfg_.lraMaxStretchRatio});
+            }
+        }
+    }
+}
+
+void Cloth3DSim::solveSelfCollision(float h) {
+    const float thick = std::max(cfg_.selfThickness, 1e-4f);
+    const float thickSq = thick * thick;
+    const float invCell = 1.0f / thick;
+    const int tableSize = 2048;
+
+    std::vector<std::vector<int>> buckets(static_cast<size_t>(tableSize));
+    auto hashCell = [&](int ix, int iy, int iz) -> size_t {
+        uint32_t hv = (static_cast<uint32_t>(ix) * 73856093u) ^
+                      (static_cast<uint32_t>(iy) * 19349663u) ^
+                      (static_cast<uint32_t>(iz) * 83492791u);
+        return static_cast<size_t>(hv % static_cast<uint32_t>(tableSize));
+    };
+
+    for (int i = 0; i < p_.count; ++i) {
+        int ix = static_cast<int>(std::floor(p_.px[i] * invCell));
+        int iy = static_cast<int>(std::floor(p_.py[i] * invCell));
+        int iz = static_cast<int>(std::floor(p_.pz[i] * invCell));
+        buckets[hashCell(ix, iy, iz)].push_back(i);
+    }
+
+    const float maxDisp = cfg_.maxSelfCorrVel * std::max(h, 1e-4f);
+
+    for (int i = 0; i < p_.count; ++i) {
+        int r1 = i / cfg_.cols;
+        int c1 = i % cfg_.cols;
+        int cx = static_cast<int>(std::floor(p_.px[i] * invCell));
+        int cy = static_cast<int>(std::floor(p_.py[i] * invCell));
+        int cz = static_cast<int>(std::floor(p_.pz[i] * invCell));
+
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dz = -1; dz <= 1; ++dz) {
+                    const auto& cell = buckets[hashCell(cx + dx, cy + dy, cz + dz)];
+                    for (int j : cell) {
+                        if (j <= i) continue;
+                        int r2 = j / cfg_.cols;
+                        int c2 = j % cfg_.cols;
+                        if (std::abs(r1 - r2) <= 1 && std::abs(c1 - c2) <= 1) continue;
+
+                        float rx = p_.px[j] - p_.px[i];
+                        float ry = p_.py[j] - p_.py[i];
+                        float rz = p_.pz[j] - p_.pz[i];
+                        float dSq = rx * rx + ry * ry + rz * rz;
+                        if (dSq >= thickSq) continue;
+
+                        float wSum = p_.invM[i] + p_.invM[j];
+                        if (wSum <= 0.0f) continue;
+
+                        float d = std::sqrt(std::max(dSq, 1e-12f));
+                        float nx = (d > 1e-6f) ? (rx / d) : 0.0f;
+                        float ny = (d > 1e-6f) ? (ry / d) : 1.0f;
+                        float nz = (d > 1e-6f) ? (rz / d) : 0.0f;
+
+                        float corr = std::min(thick - d, maxDisp);
+                        float wi = p_.invM[i] / wSum;
+                        float wj = p_.invM[j] / wSum;
+
+                        p_.px[i] -= nx * (corr * wi);
+                        p_.py[i] -= ny * (corr * wi);
+                        p_.pz[i] -= nz * (corr * wi);
+                        p_.px[j] += nx * (corr * wj);
+                        p_.py[j] += ny * (corr * wj);
+                        p_.pz[j] += nz * (corr * wj);
+                    }
+                }
+            }
         }
     }
 }
@@ -112,12 +189,31 @@ void Cloth3DSim::step(float dt) {
                     }
                 }
             }
+            if (cfg_.enableSelfCollision) {
+                solveSelfCollision(h);
+            }
+            if (cfg_.enableFloor) {
+                for (int i = 0; i < p_.count; ++i) {
+                    if (p_.invM[i] > 0.0f && p_.py[i] < cfg_.floorY) {
+                        p_.py[i] = cfg_.floorY;
+                    }
+                }
+            }
             if (cfg_.enableCapsule) {
                 solveCapsulePushout(p_, capsule_, cfg_.useNeon);
             }
         }
 
-        // Final capsule projection guarantees zero penetration
+        if (cfg_.enableSelfCollision) {
+            solveSelfCollision(h);
+        }
+        if (cfg_.enableFloor) {
+            for (int i = 0; i < p_.count; ++i) {
+                if (p_.invM[i] > 0.0f && p_.py[i] < cfg_.floorY) {
+                    p_.py[i] = cfg_.floorY;
+                }
+            }
+        }
         if (cfg_.enableCapsule) {
             solveCapsulePushout(p_, capsule_, cfg_.useNeon);
         }
@@ -188,6 +284,25 @@ double Cloth3DSim::maxCapsulePenetration() const {
         }
     }
     return maxPen;
+}
+
+double Cloth3DSim::minNonAdjacentDistance() const {
+    double minD = 1e9;
+    for (int i = 0; i < p_.count; ++i) {
+        int r1 = i / cfg_.cols;
+        int c1 = i % cfg_.cols;
+        for (int j = i + 1; j < p_.count; ++j) {
+            int r2 = j / cfg_.cols;
+            int c2 = j % cfg_.cols;
+            if (std::abs(r1 - r2) <= 1 && std::abs(c1 - c2) <= 1) continue;
+            double dx = p_.px[i] - p_.px[j];
+            double dy = p_.py[i] - p_.py[j];
+            double dz = p_.pz[i] - p_.pz[j];
+            double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (d < minD) minD = d;
+        }
+    }
+    return minD;
 }
 
 } // namespace mphys

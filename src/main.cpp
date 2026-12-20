@@ -1,6 +1,7 @@
 #include "mphys/verify_suites.hpp"
 #include "mphys/verify_suites_ext.hpp"
 #include "mphys/verify_suites_m1.hpp"
+#include "mphys/verify_suites_m2.hpp"
 #include <iostream>
 
 int main() {
@@ -15,6 +16,7 @@ int main() {
     mphys::TestSuite s5("simd_neon");
     mphys::TestSuite s6("physics_3d");
     mphys::TestSuite s7("broadphase_scheduling");
+    mphys::TestSuite s8("softbody_cosserat");
 
     mphys::runIntegratorsSuite(s1);
     mphys::runCollisionSuite(s2);
@@ -23,13 +25,14 @@ int main() {
     mphys::runNeonSuite(s5);
     mphys::run3DSuite(s6);
     mphys::runBroadphaseSchedulingSuite(s7);
+    mphys::runSoftBodyCosseratSuite(s8);
 
     int passed = s1.passedCount() + s2.passedCount() + s3.passedCount() +
                  s4.passedCount() + s5.passedCount() + s6.passedCount() +
-                 s7.passedCount();
+                 s7.passedCount() + s8.passedCount();
     int total  = s1.totalCount()  + s2.totalCount()  + s3.totalCount()  +
                  s4.totalCount()  + s5.totalCount()  + s6.totalCount()  +
-                 s7.totalCount();
+                 s7.totalCount()  + s8.totalCount();
 
     std::cout << "\n====================================================================\n";
     std::cout << "  GRAND SUMMARY: " << passed << " / " << total << " PASSED "
@@ -41,6 +44,7 @@ int main() {
     std::cout << "    - simd_neon             : " << s5.passedCount() << " / " << s5.totalCount() << "\n";
     std::cout << "    - physics_3d            : " << s6.passedCount() << " / " << s6.totalCount() << "\n";
     std::cout << "    - broadphase_scheduling : " << s7.passedCount() << " / " << s7.totalCount() << "\n";
+    std::cout << "    - softbody_cosserat     : " << s8.passedCount() << " / " << s8.totalCount() << "\n";
     std::cout << "====================================================================\n";
 
     return (passed == total) ? 0 : 1;
