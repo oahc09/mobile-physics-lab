@@ -1,0 +1,858 @@
+#include "mphys/solvers.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <limits>
+
+namespace mphys {
+
+namespace {
+
+constexpr double kPenMin = 1.0;
+constexpr double kPenMax = 1e9;
+constexpr double kAVBDMargin = 0.0005;
+
+struct SoftParams {
+    double massScale = 1.0;
+    double impulseScale = 0.0;
+    double biasRate = 0.0;
+};
+
+SoftParams computeSoftParams(double h, double hertz, double zeta) {
+    double omega = 2.0 * kPi * hertz;
+    double a1 = 2.0 * zeta + omega * h;
+    double a2 = h * omega * a1;
+    double a3 = 1.0 / (1.0 + a2);
+    return {a2 * a3, a3, omega / a1};
+}
+
+double effMass(const RigidBody2D& A, const RigidBody2D& B,
+               const Vec2& rA, const Vec2& rB, const Vec2& d) {
+    double rnA = rA.cross(d);
+    double rnB = rB.cross(d);
+    double k = A.im + B.im + A.iI * rnA * rnA + B.iI * rnB * rnB;
+    return k > 0.0 ? (1.0 / k) : 0.0;
+}
+
+Vec2 relVel(const RigidBody2D& A, const RigidBody2D& B, const Vec2& rA, const Vec2& rB) {
+    Vec2 vA{A.vx - A.w * rA.y, A.vy + A.w * rA.x};
+    Vec2 vB{B.vx - B.w * rB.y, B.vy + B.w * rB.x};
+    return vA - vB;
+}
+
+void applyImpulse(RigidBody2D& A, RigidBody2D& B, const Vec2& rA, const Vec2& rB, const Vec2& P) {
+    A.vx += A.im * P.x;
+    A.vy += A.im * P.y;
+    A.w  += A.iI * rA.cross(P);
+    B.vx -= B.im * P.x;
+    B.vy -= B.im * P.y;
+    B.w  -= B.iI * rB.cross(P);
+}
+
+void computeJointMass(const std::vector<RigidBody2D>& bodies, RevoluteJoint2D& j) {
+    Vec2 pA, pB, rAw, rBw;
+    j.anchors(bodies, pA, pB, rAw, rBw);
+    const auto& B = bodies[j.bodyB];
+    double kxx = (j.bodyA >= 0 ? bodies[j.bodyA].im : 0.0) + B.im;
+    double kyy = kxx;
+    double kxy = 0.0;
+    if (j.bodyA >= 0) {
+        const auto& A = bodies[j.bodyA];
+        kxx += A.iI * rAw.y * rAw.y;
+        kyy += A.iI * rAw.x * rAw.x;
+        kxy -= A.iI * rAw.x * rAw.y;
+    }
+    kxx += B.iI * rBw.y * rBw.y;
+    kyy += B.iI * rBw.x * rBw.x;
+    kxy -= B.iI * rBw.x * rBw.y;
+    double det = kxx * kyy - kxy * kxy;
+    if (det <= 0.0) {
+        j.mass[0] = j.mass[1] = j.mass[2] = 0.0;
+    } else {
+        j.mass[0] = kyy / det;
+        j.mass[1] = kxx / det;
+        j.mass[2] = -kxy / det;
+    }
+}
+
+Vec2 jointCvel(const std::vector<RigidBody2D>& bodies, const RevoluteJoint2D& j) {
+    Vec2 pA, pB, rAw, rBw;
+    j.anchors(bodies, pA, pB, rAw, rBw);
+    const auto& B = bodies[j.bodyB];
+    Vec2 vB{B.vx - B.w * rBw.y, B.vy + B.w * rBw.x};
+    Vec2 vA{0.0, 0.0};
+    if (j.bodyA >= 0) {
+        const auto& A = bodies[j.bodyA];
+        vA = {A.vx - A.w * rAw.y, A.vy + A.w * rAw.x};
+    }
+    return vA - vB;
+}
+
+void applyJointImpulse(std::vector<RigidBody2D>& bodies, const RevoluteJoint2D& j, const Vec2& P) {
+    Vec2 pA, pB, rAw, rBw;
+    j.anchors(bodies, pA, pB, rAw, rBw);
+    if (j.bodyA >= 0) {
+        auto& A = bodies[j.bodyA];
+        A.vx += A.im * P.x;
+        A.vy += A.im * P.y;
+        A.w  += A.iI * rAw.cross(P);
+    }
+    auto& B = bodies[j.bodyB];
+    B.vx -= B.im * P.x;
+    B.vy -= B.im * P.y;
+    B.w  -= B.iI * rBw.cross(P);
+}
+
+void solveJointVelocity(std::vector<RigidBody2D>& bodies, RevoluteJoint2D& j,
+                        double h, const SoftParams* soft) {
+    Vec2 cv = jointCvel(bodies, j);
+    Vec2 e = j.error(bodies);
+    double cx = 0.0, cy = 0.0;
+    if (soft == nullptr) {
+        cx = -(cv.x + (kBaumgarte / h) * e.x);
+        cy = -(cv.y + (kBaumgarte / h) * e.y);
+    } else {
+        cx = -soft->massScale * (cv.x + soft->biasRate * e.x) - soft->impulseScale * j.lam[0];
+        cy = -soft->massScale * (cv.y + soft->biasRate * e.y) - soft->impulseScale * j.lam[1];
+    }
+    Vec2 P{j.mass[0] * cx + j.mass[2] * cy, j.mass[2] * cx + j.mass[1] * cy};
+    j.lam[0] += P.x;
+    j.lam[1] += P.y;
+    applyJointImpulse(bodies, j, P);
+}
+
+void solveContactVelocity(std::vector<RigidBody2D>& bodies, Contact2D& c,
+                          const SoftParams* soft, bool relax = false) {
+    auto& A = bodies[c.idxA];
+    auto& B = bodies[c.idxB];
+    Vec2 rA = rotate2D(A.th, c.rA);
+    Vec2 rB = rotate2D(B.th, c.rB);
+    Vec2 n = c.n;
+    Vec2 t = n.perp();
+
+    // Friction
+    Vec2 rv = relVel(A, B, rA, rB);
+    double vt = rv.dot(t);
+    double dPt = -c.mt * vt;
+    double maxF = kFriction * c.Pn;
+    double newPt = clampVal(c.Pt + dPt, -maxF, maxF);
+    dPt = newPt - c.Pt;
+    c.Pt = newPt;
+    applyImpulse(A, B, rA, rB, t * dPt);
+
+    // Normal
+    rv = relVel(A, B, rA, rB);
+    double vn = rv.dot(n);
+    double dPn = 0.0;
+    if (soft == nullptr) {
+        dPn = -c.mn * (vn + c.bias);
+    } else {
+        double s = contactSeparation(bodies, c);
+        double ms = relax ? 1.0 : soft->massScale;
+        double isc = relax ? 0.0 : soft->impulseScale;
+        double bias = (relax || s > 0.0) ? 0.0 : (soft->biasRate * s);
+        dPn = -ms * c.mn * (vn + bias) - isc * c.Pn;
+    }
+    double newPn = std::max(0.0, c.Pn + dPn);
+    dPn = newPn - c.Pn;
+    c.Pn = newPn;
+    applyImpulse(A, B, rA, rB, n * dPn);
+}
+
+} // namespace
+
+// ============================================================================
+// 1. PGS Solver
+// ============================================================================
+void PGSSolver::step(std::vector<RigidBody2D>& bodies,
+                     std::vector<RevoluteJoint2D>& joints,
+                     const std::vector<std::pair<int, int>>& ignorePairs,
+                     double dt) {
+    auto contacts = generateContacts(bodies, ignorePairs);
+    for (auto& c : contacts) {
+        auto it = cache_.find({c.idxA, c.idxB, c.feat.key()});
+        if (it != cache_.end()) {
+            c.Pn = it->second.first;
+            c.Pt = it->second.second;
+        }
+    }
+
+    for (auto& b : bodies) {
+        if (!b.isStatic) b.vy += kGravity * dt;
+    }
+
+    for (auto& c : contacts) {
+        auto& A = bodies[c.idxA];
+        auto& B = bodies[c.idxB];
+        Vec2 rA = rotate2D(A.th, c.rA);
+        Vec2 rB = rotate2D(B.th, c.rB);
+        Vec2 n = c.n;
+        Vec2 t = n.perp();
+        c.mn = effMass(A, B, rA, rB, n);
+        c.mt = effMass(A, B, rA, rB, t);
+        double s = contactSeparation(bodies, c);
+        c.bias = (kBaumgarte / dt) * std::min(0.0, s + kSlop);
+        applyImpulse(A, B, rA, rB, n * c.Pn + t * c.Pt);
+    }
+
+    for (auto& j : joints) {
+        computeJointMass(bodies, j);
+        applyJointImpulse(bodies, j, {j.lam[0], j.lam[1]});
+    }
+
+    for (int it = 0; it < iters_; ++it) {
+        for (auto& j : joints) solveJointVelocity(bodies, j, dt, nullptr);
+        for (auto& c : contacts) solveContactVelocity(bodies, c, nullptr);
+    }
+
+    for (auto& b : bodies) {
+        if (!b.isStatic) {
+            b.x += dt * b.vx;
+            b.y += dt * b.vy;
+            b.th += dt * b.w;
+        }
+    }
+
+    cache_.clear();
+    for (const auto& c : contacts) {
+        cache_[{c.idxA, c.idxB, c.feat.key()}] = {c.Pn, c.Pt};
+    }
+}
+
+// ============================================================================
+// 2. TGS Soft Step Solver
+// ============================================================================
+void TGSSolver::step(std::vector<RigidBody2D>& bodies,
+                     std::vector<RevoluteJoint2D>& joints,
+                     const std::vector<std::pair<int, int>>& ignorePairs,
+                     double dt) {
+    auto contacts = generateContacts(bodies, ignorePairs);
+    for (auto& c : contacts) {
+        auto it = cache_.find({c.idxA, c.idxB, c.feat.key()});
+        if (it != cache_.end()) {
+            c.Pn = it->second.first;
+            c.Pt = it->second.second;
+        }
+    }
+
+    double h = dt / static_cast<double>(substeps_);
+    SoftParams soft = computeSoftParams(h, hertz_, zeta_);
+
+    for (int s = 0; s < substeps_; ++s) {
+        for (auto& b : bodies) {
+            if (!b.isStatic) b.vy += kGravity * h;
+        }
+        for (auto& c : contacts) {
+            auto& A = bodies[c.idxA];
+            auto& B = bodies[c.idxB];
+            Vec2 rA = rotate2D(A.th, c.rA);
+            Vec2 rB = rotate2D(B.th, c.rB);
+            Vec2 n = c.n;
+            Vec2 t = n.perp();
+            c.mn = effMass(A, B, rA, rB, n);
+            c.mt = effMass(A, B, rA, rB, t);
+            applyImpulse(A, B, rA, rB, n * c.Pn + t * c.Pt);
+        }
+        for (auto& j : joints) {
+            computeJointMass(bodies, j);
+            applyJointImpulse(bodies, j, {j.lam[0], j.lam[1]});
+        }
+
+        for (int it = 0; it < iters_; ++it) {
+            for (auto& j : joints) solveJointVelocity(bodies, j, h, &soft);
+            for (auto& c : contacts) solveContactVelocity(bodies, c, &soft, false);
+        }
+
+        for (auto& b : bodies) {
+            if (!b.isStatic) {
+                b.x += h * b.vx;
+                b.y += h * b.vy;
+                b.th += h * b.w;
+            }
+        }
+
+        if (relax_) {
+            for (int it = 0; it < iters_; ++it) {
+                for (auto& j : joints) {
+                    Vec2 cv = jointCvel(bodies, j);
+                    Vec2 P{-(j.mass[0] * cv.x + j.mass[2] * cv.y),
+                           -(j.mass[2] * cv.x + j.mass[1] * cv.y)};
+                    j.lam[0] += P.x;
+                    j.lam[1] += P.y;
+                    applyJointImpulse(bodies, j, P);
+                }
+                for (auto& c : contacts) solveContactVelocity(bodies, c, &soft, true);
+            }
+        }
+    }
+
+    cache_.clear();
+    for (const auto& c : contacts) {
+        cache_[{c.idxA, c.idxB, c.feat.key()}] = {c.Pn, c.Pt};
+    }
+}
+
+// ============================================================================
+// 3. XPBD Rigid Body Solver
+// ============================================================================
+void XPBDSolver::solveJoint(std::vector<RigidBody2D>& bodies, RevoluteJoint2D& j) {
+    Vec2 pA, pB, rAw, rBw;
+    j.anchors(bodies, pA, pB, rAw, rBw);
+    Vec2 C = pA - pB;
+
+    const auto& B = bodies[j.bodyB];
+    double kxx = (j.bodyA >= 0 ? bodies[j.bodyA].im : 0.0) + B.im;
+    double kyy = kxx;
+    double kxy = 0.0;
+    if (j.bodyA >= 0) {
+        const auto& A = bodies[j.bodyA];
+        kxx += A.iI * rAw.y * rAw.y;
+        kyy += A.iI * rAw.x * rAw.x;
+        kxy -= A.iI * rAw.x * rAw.y;
+    }
+    kxx += B.iI * rBw.y * rBw.y;
+    kyy += B.iI * rBw.x * rBw.x;
+    kxy -= B.iI * rBw.x * rBw.y;
+
+    double det = kxx * kyy - kxy * kxy;
+    if (det <= 0.0) return;
+
+    double dl0 = -(kyy * C.x - kxy * C.y) / det;
+    double dl1 = -(kxx * C.y - kxy * C.x) / det;
+
+    if (j.bodyA >= 0) {
+        auto& A = bodies[j.bodyA];
+        A.x += A.im * dl0;
+        A.y += A.im * dl1;
+        A.th += A.iI * (-rAw.y * dl0 + rAw.x * dl1);
+    }
+    auto& Bmut = bodies[j.bodyB];
+    Bmut.x -= Bmut.im * dl0;
+    Bmut.y -= Bmut.im * dl1;
+    Bmut.th -= Bmut.iI * (-rBw.y * dl0 + rBw.x * dl1);
+}
+
+void XPBDSolver::solveContact(std::vector<RigidBody2D>& bodies, Contact2D& c) {
+    auto& A = bodies[c.idxA];
+    auto& B = bodies[c.idxB];
+    Vec2 n = c.n;
+    Vec2 rA = rotate2D(A.th, c.rA);
+    Vec2 rB = rotate2D(B.th, c.rB);
+    double sep = ((A.x + rA.x) - (B.x + rB.x)) * n.x + ((A.y + rA.y) - (B.y + rB.y)) * n.y;
+    double rnA = rA.cross(n);
+    double rnB = rB.cross(n);
+    double wn = A.im + B.im + A.iI * rnA * rnA + B.iI * rnB * rnB;
+    if (wn <= 0.0) return;
+
+    double dl = -sep / wn;
+    double nextLn = std::max(0.0, c.ln + dl);
+    dl = nextLn - c.ln;
+    c.ln = nextLn;
+
+    A.x += A.im * dl * n.x;
+    A.y += A.im * dl * n.y;
+    A.th += A.iI * rnA * dl;
+    B.x -= B.im * dl * n.x;
+    B.y -= B.im * dl * n.y;
+    B.th -= B.iI * rnB * dl;
+}
+
+void XPBDSolver::step(std::vector<RigidBody2D>& bodies,
+                      std::vector<RevoluteJoint2D>& joints,
+                      const std::vector<std::pair<int, int>>& ignorePairs,
+                      double dt) {
+    double h = dt / static_cast<double>(substeps_);
+    std::vector<double> prevX(bodies.size()), prevY(bodies.size()), prevTh(bodies.size());
+
+    for (int s = 0; s < substeps_; ++s) {
+        for (size_t i = 0; i < bodies.size(); ++i) {
+            auto& b = bodies[i];
+            prevX[i] = b.x;
+            prevY[i] = b.y;
+            prevTh[i] = b.th;
+            if (b.isStatic) continue;
+            b.vy += kGravity * h;
+            b.x += h * b.vx;
+            b.y += h * b.vy;
+            b.th += h * b.w;
+        }
+
+        auto contacts = generateContacts(bodies, ignorePairs);
+        flip_ = !flip_;
+        if (flip_) std::reverse(contacts.begin(), contacts.end());
+
+        for (auto& c : contacts) {
+            c.ln = 0.0;
+            c.lt = 0.0;
+        }
+        for (auto& j : joints) {
+            j.xl[0] = j.xl[1] = 0.0;
+        }
+
+        for (int it = 0; it < iters_; ++it) {
+            if (flip_) {
+                for (int k = static_cast<int>(joints.size()) - 1; k >= 0; --k) {
+                    solveJoint(bodies, joints[k]);
+                }
+            } else {
+                for (auto& j : joints) solveJoint(bodies, j);
+            }
+            for (auto& c : contacts) solveContact(bodies, c);
+        }
+
+        for (size_t i = 0; i < bodies.size(); ++i) {
+            auto& b = bodies[i];
+            if (b.isStatic) continue;
+            b.vx = (b.x - prevX[i]) / h;
+            b.vy = (b.y - prevY[i]) / h;
+            b.w  = (b.th - prevTh[i]) / h;
+        }
+
+        // Velocity-level Coulomb friction pass
+        for (const auto& c : contacts) {
+            auto& A = bodies[c.idxA];
+            auto& B = bodies[c.idxB];
+            Vec2 n = c.n;
+            Vec2 t = n.perp();
+            Vec2 rA = rotate2D(A.th, c.rA);
+            Vec2 rB = rotate2D(B.th, c.rB);
+            Vec2 rv = relVel(A, B, rA, rB);
+            double vt = rv.dot(t);
+            double rtA = rA.cross(t);
+            double rtB = rB.cross(t);
+            double wt = A.im + B.im + A.iI * rtA * rtA + B.iI * rtB * rtB;
+            if (wt <= 0.0) continue;
+            double lim = kFriction * c.ln / h;
+            double dP = clampVal(-vt / wt, -lim, lim);
+            A.vx += A.im * dP * t.x;
+            A.vy += A.im * dP * t.y;
+            A.w  += A.iI * rtA * dP;
+            B.vx -= B.im * dP * t.x;
+            B.vy -= B.im * dP * t.y;
+            B.w  -= B.iI * rtB * dP;
+        }
+    }
+}
+
+// ============================================================================
+// 4. AVBD Solver (Augmented Vertex Block Descent)
+// ============================================================================
+void AVBDSolver::AVBDManifold::initialize(const std::vector<RigidBody2D>& bodies,
+                                          const std::vector<Contact2D>& raw) {
+    std::vector<AVBDContact> old = std::move(contacts);
+    contacts.clear();
+    contacts.reserve(raw.size());
+
+    const auto& A = bodies[idxA];
+    const auto& B = bodies[idxB];
+
+    for (const auto& rc : raw) {
+        AVBDContact c;
+        c.rA = rc.rA;
+        c.rB = rc.rB;
+        c.n = rc.n;
+        c.feat = rc.feat.key();
+        c.pen[0] = c.pen[1] = 0.0;
+        c.lam[0] = c.lam[1] = 0.0;
+        for (const auto& oc : old) {
+            if (oc.feat == c.feat) {
+                c.pen[0] = oc.pen[0]; c.pen[1] = oc.pen[1];
+                c.lam[0] = oc.lam[0]; c.lam[1] = oc.lam[1];
+                break;
+            }
+        }
+        Vec2 n = c.n;
+        Vec2 t = n.perp();
+        Vec2 rAw = rotate2D(A.th, c.rA);
+        Vec2 rBw = rotate2D(B.th, c.rB);
+
+        c.JAn[0] =  n.x; c.JAn[1] =  n.y; c.JAn[2] =  rAw.cross(n);
+        c.JBn[0] = -n.x; c.JBn[1] = -n.y; c.JBn[2] = -rBw.cross(n);
+        c.JAt[0] =  t.x; c.JAt[1] =  t.y; c.JAt[2] =  rAw.cross(t);
+        c.JBt[0] = -t.x; c.JBt[1] = -t.y; c.JBt[2] = -rBw.cross(t);
+
+        double dx = (A.x + rAw.x) - (B.x + rBw.x);
+        double dy = (A.y + rAw.y) - (B.y + rBw.y);
+        c.C0[0] = n.x * dx + n.y * dy + kAVBDMargin;
+        c.C0[1] = t.x * dx + t.y * dy;
+
+        contacts.push_back(c);
+    }
+}
+
+std::pair<double, double> AVBDSolver::manifoldC(const std::vector<RigidBody2D>& bodies,
+                                                const AVBDManifold& m,
+                                                const AVBDContact& c,
+                                                double alpha) const {
+    const auto& A = bodies[m.idxA];
+    const auto& B = bodies[m.idxB];
+    double dA[3] = {0, 0, 0};
+    double dB[3] = {0, 0, 0};
+    if (!A.isStatic) { dA[0] = A.x - A.iniX; dA[1] = A.y - A.iniY; dA[2] = A.th - A.iniTh; }
+    if (!B.isStatic) { dB[0] = B.x - B.iniX; dB[1] = B.y - B.iniY; dB[2] = B.th - B.iniTh; }
+
+    double Cn = c.C0[0] * (1.0 - alpha);
+    double Ct = c.C0[1] * (1.0 - alpha);
+    for (int k = 0; k < 3; ++k) {
+        Cn += c.JAn[k] * dA[k] + c.JBn[k] * dB[k];
+        Ct += c.JAt[k] * dA[k] + c.JBt[k] * dB[k];
+    }
+    return {Cn, Ct};
+}
+
+std::pair<double, double> AVBDSolver::jointC(const std::vector<RigidBody2D>& bodies,
+                                             const RevoluteJoint2D& j,
+                                             double alpha) const {
+    Vec2 pA, pB, rAw, rBw;
+    j.anchors(bodies, pA, pB, rAw, rBw);
+    return {(pA.x - pB.x) - j.C0[0] * alpha, (pA.y - pB.y) - j.C0[1] * alpha};
+}
+
+void AVBDSolver::step(std::vector<RigidBody2D>& bodies,
+                      std::vector<RevoluteJoint2D>& joints,
+                      const std::vector<std::pair<int, int>>& ignorePairs,
+                      double dt) {
+    double h = dt / static_cast<double>(substeps_);
+    for (int s = 0; s < substeps_; ++s) {
+        substep(bodies, joints, ignorePairs, h);
+    }
+}
+
+void AVBDSolver::substep(std::vector<RigidBody2D>& bodies,
+                         std::vector<RevoluteJoint2D>& joints,
+                         const std::vector<std::pair<int, int>>& ignorePairs,
+                         double dt) {
+    // 1. Broadphase + Manifolds
+    std::map<std::pair<int, int>, AVBDManifold> nextManifolds;
+    const int n = static_cast<int>(bodies.size());
+    for (int i = 0; i < n; ++i) {
+        for (int j = i + 1; j < n; ++j) {
+            const auto& A = bodies[i];
+            const auto& B = bodies[j];
+            if (A.isStatic && B.isStatic) continue;
+            bool skip = false;
+            for (const auto& ig : ignorePairs) {
+                if ((ig.first == i && ig.second == j) || (ig.first == j && ig.second == i)) {
+                    skip = true;
+                    break;
+                }
+            }
+            if (skip) continue;
+
+            double dx = B.x - A.x;
+            double dy = B.y - A.y;
+            double rr = std::hypot(A.hx, A.hy) + std::hypot(B.hx, B.hy) + 0.05;
+            if (dx * dx + dy * dy > rr * rr) continue;
+
+            auto raw = collideBoxes(i, A, j, B);
+            if (!raw.empty()) {
+                std::pair<int, int> key{i, j};
+                auto it = manifolds_.find(key);
+                AVBDManifold m = (it != manifolds_.end()) ? std::move(it->second) : AVBDManifold{i, j, {}};
+                m.initialize(bodies, raw);
+                nextManifolds[key] = std::move(m);
+            }
+        }
+    }
+    manifolds_ = std::move(nextManifolds);
+
+    // 2. Warmstart constraints (gamma decay)
+    for (auto& kv : manifolds_) {
+        for (auto& c : kv.second.contacts) {
+            for (int r = 0; r < 2; ++r) {
+                if (!post_) c.lam[r] *= alpha_ * gamma_;
+                c.pen[r] = clampVal(c.pen[r] * gamma_, kPenMin, kPenMax);
+            }
+        }
+    }
+    for (auto& j : joints) {
+        if (!j.avbdInit) {
+            j.penalty[0] = j.penalty[1] = kPenMin;
+            j.al[0] = j.al[1] = 0.0;
+            j.avbdInit = true;
+        }
+        for (int r = 0; r < 2; ++r) {
+            if (!post_) j.al[r] *= alpha_ * gamma_;
+            j.penalty[r] = clampVal(j.penalty[r] * gamma_, kPenMin, kPenMax);
+        }
+        Vec2 pA, pB, rAw, rBw;
+        j.anchors(bodies, pA, pB, rAw, rBw);
+        j.C0[0] = pA.x - pB.x;
+        j.C0[1] = pA.y - pB.y;
+    }
+
+    // 3. Warmstart bodies (adaptive acceleration warm-start)
+    std::vector<double> inertX(n), inertY(n), inertTh(n);
+    for (int i = 0; i < n; ++i) {
+        auto& b = bodies[i];
+        b.w = clampVal(b.w, -50.0, 50.0);
+        inertX[i] = b.x + b.vx * dt;
+        inertY[i] = b.y + b.vy * dt + (b.isStatic ? 0.0 : kGravity * dt * dt);
+        inertTh[i] = b.th + b.w * dt;
+
+        double accel = (b.vy - b.pvy) / dt;
+        double aw = clampVal(accel * (kGravity > 0.0 ? 1.0 : -1.0) / std::abs(kGravity), 0.0, 1.0);
+        if (!std::isfinite(aw)) aw = 0.0;
+
+        b.iniX = b.x;
+        b.iniY = b.y;
+        b.iniTh = b.th;
+        if (!b.isStatic) {
+            b.x += b.vx * dt;
+            b.y += b.vy * dt + kGravity * aw * dt * dt;
+            b.th += b.w * dt;
+        }
+    }
+
+    // 4. Primal-Dual iterations
+    const int totalIters = iters_ + (post_ ? 1 : 0);
+    const double invDt2 = 1.0 / (dt * dt);
+
+    for (int it = 0; it < totalIters; ++it) {
+        double curAlpha = post_ ? ((it < iters_) ? 1.0 : 0.0) : alpha_;
+
+        // Primal block descent per body
+        for (int bi = 0; bi < n; ++bi) {
+            auto& b = bodies[bi];
+            if (b.isStatic) continue;
+
+            double lhs[3][3] = {
+                {b.m * invDt2, 0.0, 0.0},
+                {0.0, b.m * invDt2, 0.0},
+                {0.0, 0.0, b.I * invDt2}
+            };
+            double rhs[3] = {
+                b.m * invDt2 * (b.x - inertX[bi]),
+                b.m * invDt2 * (b.y - inertY[bi]),
+                b.I * invDt2 * (b.th - inertTh[bi])
+            };
+
+            auto accumRow = [&](const double J[3], double H, double f, double pen) {
+                for (int r1 = 0; r1 < 3; ++r1) {
+                    rhs[r1] += J[r1] * f;
+                    for (int c1 = 0; c1 < 3; ++c1) {
+                        lhs[r1][c1] += J[r1] * J[c1] * pen;
+                    }
+                }
+                lhs[2][2] += H;
+            };
+
+            for (const auto& kv : manifolds_) {
+                const auto& m = kv.second;
+                if (m.idxA != bi && m.idxB != bi) continue;
+                bool isA = (m.idxA == bi);
+                for (const auto& c : m.contacts) {
+                    auto C = manifoldC(bodies, m, c, curAlpha);
+                    double fn = std::min(0.0, c.pen[0] * C.first + c.lam[0]);
+                    double fb = std::abs(c.lam[0]) * kFriction;
+                    double ft = clampVal(c.pen[1] * C.second + c.lam[1], -fb, fb);
+                    accumRow(isA ? c.JAn : c.JBn, 0.0, fn, c.pen[0]);
+                    accumRow(isA ? c.JAt : c.JBt, 0.0, ft, c.pen[1]);
+                }
+            }
+
+            for (const auto& j : joints) {
+                if (j.bodyA != bi && j.bodyB != bi) continue;
+                bool isA = (j.bodyA == bi);
+                Vec2 pA, pB, rAw, rBw;
+                j.anchors(bodies, pA, pB, rAw, rBw);
+                auto C = jointC(bodies, j, curAlpha);
+                double Js[2][3];
+                double Hs[2];
+                if (isA) {
+                    Js[0][0] = 1.0; Js[0][1] = 0.0; Js[0][2] = -rAw.y;
+                    Js[1][0] = 0.0; Js[1][1] = 1.0; Js[1][2] =  rAw.x;
+                    Hs[0] = std::abs(rAw.x);
+                    Hs[1] = std::abs(rAw.y);
+                } else {
+                    Js[0][0] = -1.0; Js[0][1] =  0.0; Js[0][2] =  rBw.y;
+                    Js[1][0] =  0.0; Js[1][1] = -1.0; Js[1][2] = -rBw.x;
+                    Hs[0] = std::abs(rBw.x);
+                    Hs[1] = std::abs(rBw.y);
+                }
+                double cVals[2] = {C.first, C.second};
+                for (int r = 0; r < 2; ++r) {
+                    double f = j.penalty[r] * cVals[r] + j.al[r];
+                    accumRow(Js[r], Hs[r] * std::abs(f), f, j.penalty[r]);
+                }
+            }
+
+            double d[3] = {0, 0, 0};
+            solve3x3(lhs, rhs, d);
+            b.x -= d[0];
+            b.y -= d[1];
+            b.th -= d[2];
+        }
+
+        // Dual update (Lagrange multipliers + augmented penalty beta)
+        if (it < iters_) {
+            for (auto& kv : manifolds_) {
+                auto& m = kv.second;
+                for (auto& c : m.contacts) {
+                    auto C = manifoldC(bodies, m, c, curAlpha);
+                    double fn = std::min(0.0, c.pen[0] * C.first + c.lam[0]);
+                    c.lam[0] = fn;
+                    double fb = std::abs(fn) * kFriction;
+                    double ft = clampVal(c.pen[1] * C.second + c.lam[1], -fb, fb);
+                    c.lam[1] = ft;
+                    if (fn < 0.0) {
+                        c.pen[0] = std::min(c.pen[0] + beta_ * std::abs(C.first), kPenMax);
+                    }
+                    if (ft > -fb && ft < fb) {
+                        c.pen[1] = std::min(c.pen[1] + beta_ * std::abs(C.second), kPenMax);
+                    }
+                }
+            }
+            for (auto& j : joints) {
+                auto C = jointC(bodies, j, curAlpha);
+                double cVals[2] = {C.first, C.second};
+                for (int r = 0; r < 2; ++r) {
+                    j.al[r] = j.penalty[r] * cVals[r] + j.al[r];
+                    j.penalty[r] = std::min(j.penalty[r] + beta_ * std::abs(cVals[r]), kPenMax);
+                }
+            }
+        }
+
+        if (it == iters_ - 1) {
+            for (auto& b : bodies) {
+                b.pvy = b.vy;
+                if (!b.isStatic) {
+                    b.vx = (b.x - b.iniX) / dt;
+                    b.vy = (b.y - b.iniY) / dt;
+                    b.w  = (b.th - b.iniTh) / dt;
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Benchmark Scenes & Runners
+// ============================================================================
+std::vector<RigidBody2D> makeStackScene(bool heavyTop) {
+    std::vector<RigidBody2D> bs;
+    bs.push_back(RigidBody2D::makeBox(100.0, 1.0, 0.0, 0.0, 0.0, 0.0));
+    for (int i = 0; i < 10; ++i) {
+        bs.push_back(RigidBody2D::makeBox(1.0, 1.0, 1.0, 0.0, 1.0 + static_cast<double>(i), 0.0));
+    }
+    if (heavyTop) {
+        bs.push_back(RigidBody2D::makeBox(1.0, 1.0, 100.0, 0.0, 11.0, 0.0));
+    }
+    return bs;
+}
+
+void makeChainScene(double tipMassRatio, int nLinks,
+                    std::vector<RigidBody2D>& bodies,
+                    std::vector<RevoluteJoint2D>& joints,
+                    std::vector<std::pair<int, int>>& ignorePairs) {
+    bodies.clear();
+    joints.clear();
+    ignorePairs.clear();
+    for (int i = 0; i < nLinks; ++i) {
+        double density = (i == 0) ? 0.0 : 1.0;
+        bodies.push_back(RigidBody2D::makeBox(1.0, 0.5, density, static_cast<double>(i), 10.0, 0.0));
+        if (i > 0) {
+            RevoluteJoint2D j;
+            j.bodyA = i - 1;
+            j.bodyB = i;
+            j.rA = {0.5, 0.0};
+            j.rB = {-0.5, 0.0};
+            joints.push_back(j);
+            ignorePairs.push_back({i - 1, i});
+        }
+    }
+    if (tipMassRatio != 1.0 && !bodies.empty()) {
+        auto& tip = bodies.back();
+        tip.m *= tipMassRatio;
+        tip.I *= tipMassRatio;
+        tip.im = 1.0 / tip.m;
+        tip.iI = 1.0 / tip.I;
+    }
+}
+
+StackBenchResult runStackBench(ISolver& solver, bool heavyTop, int frames, double dt) {
+    auto bodies = makeStackScene(heavyTop);
+    std::vector<RevoluteJoint2D> joints;
+    std::vector<std::pair<int, int>> ignorePairs;
+
+    const double idealTop = bodies.back().y;
+    StackBenchResult res;
+    res.solverName = solver.name();
+
+    double jitterSqSum = 0.0;
+    int jitterCount = 0;
+    double lastPen = 0.0;
+    double lastMaxDx = 0.0;
+    double lastMaxTilt = 0.0;
+
+    auto t0 = std::chrono::steady_clock::now();
+    for (int f = 0; f < frames; ++f) {
+        solver.step(bodies, joints, ignorePairs, dt);
+
+        double pen = maxPenetration(bodies, ignorePairs);
+        if (pen > res.maxPen) res.maxPen = pen;
+        lastPen = pen;
+
+        double maxSpeed = 0.0;
+        double maxDx = 0.0;
+        double maxTilt = 0.0;
+        for (size_t i = 1; i < bodies.size(); ++i) {
+            const auto& b = bodies[i];
+            maxSpeed = std::max(maxSpeed, std::hypot(b.vx, b.vy));
+            maxDx = std::max(maxDx, std::abs(b.x));
+            double deg = std::abs(std::atan2(std::sin(b.th), std::cos(b.th)) * 180.0 / kPi);
+            maxTilt = std::max(maxTilt, deg);
+        }
+        if (f >= frames - 60) {
+            jitterSqSum += maxSpeed * maxSpeed;
+            ++jitterCount;
+        }
+        lastMaxDx = maxDx;
+        lastMaxTilt = maxTilt;
+    }
+    auto t1 = std::chrono::steady_clock::now();
+    double totalUs = std::chrono::duration<double, std::micro>(t1 - t0).count();
+
+    res.finalPen = lastPen;
+    res.jitterRms = (jitterCount > 0) ? std::sqrt(jitterSqSum / jitterCount) : 0.0;
+    res.topDrop = idealTop - bodies.back().y;
+    res.finalMaxDx = lastMaxDx;
+    res.finalMaxTiltDeg = lastMaxTilt;
+    res.collapsed = (lastMaxTilt > 20.0) || (lastMaxDx > 0.5) || (bodies.back().y < idealTop - 1.0);
+    res.avgFrameMicros = totalUs / static_cast<double>(frames);
+    return res;
+}
+
+ChainBenchResult runChainBench(ISolver& solver, double tipMassRatio, int frames, double dt) {
+    std::vector<RigidBody2D> bodies;
+    std::vector<RevoluteJoint2D> joints;
+    std::vector<std::pair<int, int>> ignorePairs;
+    makeChainScene(tipMassRatio, 20, bodies, joints, ignorePairs);
+
+    const double E0 = totalMechanicalEnergy(bodies);
+    ChainBenchResult res;
+    res.solverName = solver.name();
+    res.energyMax = -std::numeric_limits<double>::infinity();
+    res.energyMin = std::numeric_limits<double>::infinity();
+
+    auto t0 = std::chrono::steady_clock::now();
+    for (int f = 0; f < frames; ++f) {
+        solver.step(bodies, joints, ignorePairs, dt);
+        double stretch = 0.0;
+        for (const auto& j : joints) {
+            stretch = std::max(stretch, j.error(bodies).len());
+        }
+        double eRatio = totalMechanicalEnergy(bodies) / E0;
+        res.maxStretch = std::max(res.maxStretch, stretch);
+        res.finalStretch = stretch;
+        res.energyFinal = eRatio;
+        res.energyMax = std::max(res.energyMax, eRatio);
+        res.energyMin = std::min(res.energyMin, eRatio);
+    }
+    auto t1 = std::chrono::steady_clock::now();
+    res.avgFrameMicros = std::chrono::duration<double, std::micro>(t1 - t0).count() / static_cast<double>(frames);
+    return res;
+}
+
+} // namespace mphys

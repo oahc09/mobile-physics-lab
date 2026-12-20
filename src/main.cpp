@@ -1,0 +1,41 @@
+#include "mphys/verify_suites.hpp"
+#include "mphys/verify_suites_ext.hpp"
+#include <iostream>
+
+int main() {
+    std::cout << "====================================================================\n";
+    std::cout << "  Mobile Physics Simulation Theory Verification Suite (C++17)\n";
+    std::cout << "====================================================================\n";
+
+    mphys::TestSuite s1("integrators");
+    mphys::TestSuite s2("collision");
+    mphys::TestSuite s3("solvers");
+    mphys::TestSuite s4("cloth");
+    mphys::TestSuite s5("simd_neon");
+    mphys::TestSuite s6("physics_3d");
+
+    mphys::runIntegratorsSuite(s1);
+    mphys::runCollisionSuite(s2);
+    mphys::runSolversSuite(s3);
+    mphys::runClothSuite(s4);
+    mphys::runNeonSuite(s5);
+    mphys::run3DSuite(s6);
+
+    int passed = s1.passedCount() + s2.passedCount() + s3.passedCount() +
+                 s4.passedCount() + s5.passedCount() + s6.passedCount();
+    int total  = s1.totalCount()  + s2.totalCount()  + s3.totalCount()  +
+                 s4.totalCount()  + s5.totalCount()  + s6.totalCount();
+
+    std::cout << "\n====================================================================\n";
+    std::cout << "  GRAND SUMMARY: " << passed << " / " << total << " PASSED "
+              << (passed == total ? "[ALL PASS]" : "[HAS FAILURES]") << "\n";
+    std::cout << "    - integrators : " << s1.passedCount() << " / " << s1.totalCount() << "\n";
+    std::cout << "    - collision   : " << s2.passedCount() << " / " << s2.totalCount() << "\n";
+    std::cout << "    - solvers     : " << s3.passedCount() << " / " << s3.totalCount() << "\n";
+    std::cout << "    - cloth       : " << s4.passedCount() << " / " << s4.totalCount() << "\n";
+    std::cout << "    - simd_neon   : " << s5.passedCount() << " / " << s5.totalCount() << "\n";
+    std::cout << "    - physics_3d  : " << s6.passedCount() << " / " << s6.totalCount() << "\n";
+    std::cout << "====================================================================\n";
+
+    return (passed == total) ? 0 : 1;
+}
