@@ -40,3 +40,13 @@ if(TARGET mphys_sample_scenes)
     endif()
     add_test(NAME test_ui_panel COMMAND test_ui_panel)
 endif()
+
+# Mobile VAT baker/exporter extension contract
+if(TARGET mphys_ext_vat)
+    add_executable(test_vat_export test_vat_export.cpp)
+    target_link_libraries(test_vat_export PRIVATE mphys_ext_vat mphys)
+    if(NOT MSVC)
+        target_compile_options(test_vat_export PRIVATE -O2 -Wall -Wextra)
+    endif()
+    add_test(NAME test_vat_export COMMAND test_vat_export)
+endif()
