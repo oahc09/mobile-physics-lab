@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--height" && i + 1 < argc) {
             height = std::atoi(argv[++i]);
         } else if (arg == "--help" || arg == "-h") {
-            std::cout << "Usage: physics_vis [--capture <1..13> --frames <N> --out <file.bmp>] [--gltf <model.glb>] [--debug] [--panel|--no-panel]\n";
+            std::cout << "Usage: physics_vis [--capture <1..17> --frames <N> --out <file.bmp>] [--gltf <model.glb>] [--debug] [--panel|--no-panel]\n";
             return 0;
         }
     }
@@ -47,11 +47,11 @@ int main(int argc, char** argv) {
     mphys_vis::SceneRunner runner;
     mphys_vis::SDL3Backend backend;
     runner.setDebugOverlay(debugOverlay);
-    const bool isHeadlessCapture = (captureScene >= 1 && captureScene <= 13) || (!externalGltf.empty() && !captureOut.empty());
+    const bool isHeadlessCapture = (captureScene >= 1 && captureScene <= 17) || (!externalGltf.empty() && !captureOut.empty());
     runner.setParamPanelVisible(panelArgExplicit ? showPanel : !isHeadlessCapture);
 
     // Headless offscreen capture mode (zero display server required)
-    if ((captureScene >= 1 && captureScene <= 13) || (!externalGltf.empty() && !captureOut.empty())) {
+    if ((captureScene >= 1 && captureScene <= 17) || (!externalGltf.empty() && !captureOut.empty())) {
         if (captureOut.empty()) captureOut = "scene" + std::to_string(captureScene) + ".bmp";
         if (!backend.initOffscreen(width, height)) return 1;
 

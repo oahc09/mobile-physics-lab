@@ -1,7 +1,7 @@
 # Mobile Physics Simulation Theory Verification (C++17)
 
 面向移动端物理仿真的 **零第三方依赖 C++17 完整理论验证、ARM NEON SIMD 向量化、2D/3D 柔体流体与解耦 SDL3 可视化工程**。  
-工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**11 套独立测试、68 项定量断言**，含 glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
+工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**13 套独立 `ctest` 测试、`physics_verify` 63 项定量断言**，含 4 个分镜前沿物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
 
 ## 全书算法 100% 覆盖对照表
 
@@ -19,6 +19,11 @@
 | 第 6.4 节 | 2D 浅水高度场（Rusanov 守恒有限体积）+ 2D 半拉格朗日交互地面雾 | `shallow_water.hpp/.cpp` | `test_fluids_mpm` (5/5) | Scene 9 |
 | 第 7–8 章 | SoA 内存布局 + 12 色图着色 + ARM64 NEON 4-wide 内核 | `simd_neon.hpp/.cpp` | `test_neon` (3/3) | Scene 5 |
 | 第 9 章 | 岛屿划分（BFS/并查集）、整岛休眠与撞击唤醒、纯 C++17 `JobPool` 多核任务池 | `scheduling.hpp/.cpp` | `test_broadphase_sched` (8/8) | Scene 6 |
+| 分镜扩展 1 | 3D 无散 Curl-Noise 平流 + 256-Case Marching Cubes 等值面重建 | `isosurface.hpp/.cpp` | `test_showreel_physics` (6/6) | Scene 14 |
+| 分镜扩展 2 | 3D MAC 交错网格 PIC/FLIP 水浪 + Red-Black SOR + Spray/Foam 副粒子 | `flip3d.hpp/.cpp` | `test_showreel_physics` (6/6) | Scene 15 |
+| 分镜扩展 3 | 阶梯山谷高度场瀑布粒子碰撞 + `InteractiveFog2D` 潭面水雾耦合 | `waterfall.hpp/.cpp` | `test_showreel_physics` (6/6) | Scene 16 |
+| 分镜扩展 4 | Akinci 2013 Cohesion + Curvature 表面张力 + 固液壁面附着力 SPH | `droplet_sph.hpp/.cpp` | `test_showreel_physics` (6/6) | Scene 17 |
+| 移动端离线管线 | `extensions/vat/` 移动端 VAT 顶点动画贴图烘焙（RGBA8 高低双字节 + JSON） | `mphys_ext_vat` (`MPHYS_BUILD_EXT_VAT`) | `test_vat_export` (3/3) | — |
 
 ## 完整目录结构
 
@@ -190,6 +195,17 @@ cmake --build build-android-arm64 -j
 | Scene 10 (Biz 1) + Cloth3D 参数调节面板 | Scene 12 (Biz 3) + 浅水/浮力参数调节面板 |
 | --- | --- |
 | ![ImGui Biz 1](docs/vis/imgui_biz1_cloth.png) | ![ImGui Biz 3](docs/vis/imgui_biz3_water.png) |
+
+
+### 4 大分镜前沿物理场景实测预览（Scene 14–17，带 Dear ImGui 调参面板，`--gltf` 保留为 Scene 18）
+
+| Scene 14 (Shot 1)：3D Curl-Noise + Marching Cubes 粘稠等值面 | Scene 15 (Shot 2)：3D PIC/FLIP 翻涌破碎水浪 + 白沫副粒子 |
+| --- | --- |
+| ![Shot 1](docs/vis/shot1_viscous_mc.png) | ![Shot 2](docs/vis/shot2_flip_wave.png) |
+
+| Scene 16 (Shot 3)：阶梯山谷瀑布碰撞 + 3D 潭面水雾耦合 | Scene 17 (Shot 4)：96 孔板 Akinci 表面张力与亲水凹弯月面 |
+| --- | --- |
+| ![Shot 3](docs/vis/shot3_waterfall_fog.png) | ![Shot 4](docs/vis/shot4_droplet_meniscus.png) |
 
 ### 9 大基础算法对照场景（Scene 1–9）
 

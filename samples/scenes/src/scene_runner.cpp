@@ -14,6 +14,10 @@
 #include "mphys/cosserat.hpp"
 #include "mphys/scheduling.hpp"
 #include "mphys/softbody.hpp"
+#include "mphys/isosurface.hpp"
+#include "mphys/flip3d.hpp"
+#include "mphys/droplet_sph.hpp"
+#include "mphys/waterfall.hpp"
 #include "mphys_ext/gltf/gltf_loader.hpp"
 #include "mphys_ext/gltf/mesh_binding.hpp"
 
@@ -218,7 +222,23 @@ struct SceneRunner::State {
     std::unique_ptr<mphys::CosseratRodSim> s13Rod;
     bool s13Ready = false;
 
-    // Scene 14: External --gltf model preview
+
+    // Scene 14 (Shot 1: 3D Curl-Noise + Marching Cubes Viscous Isosurface)
+    std::vector<mphys::Vec3> s14Particles;
+    mphys::ScalarField3D s14Field{22, 22, 22, {-1.15, -1.15, -1.15}, 2.30 / 21.0};
+    mphys::IsoMesh s14Mesh;
+    double s14Time = 0.0;
+
+    // Scene 15 (Shot 2: 3D PIC/FLIP Breaking Wave Tank + Spray/Foam)
+    std::unique_ptr<mphys::FlipFluid3D> s15Flip;
+
+    // Scene 16 (Shot 3: Terraced Canyon Waterfall + InteractiveFog2D Mist)
+    std::unique_ptr<mphys::WaterfallFogSim> s16Waterfall;
+
+    // Scene 17 (Shot 4: 96-Well Microplate Droplet SPH + Akinci Meniscus)
+    std::unique_ptr<mphys::DropletSph2D> s17Droplet;
+
+    // Scene 18: External --gltf model preview
     mphys_asset::AssetModel extModel;
     mphys::AABB3D extBounds{};
     bool extLoaded = false;
@@ -264,6 +284,24 @@ struct SceneRunner::State {
         float crateDensity = 0.58f;   // buoyancy factor = 1.0 / crateDensity
         float waterDrag = 2.4f;
         float rippleScale = 1.45f;
+
+        // Showreel Scenes 14..17
+        float mcIsoLevel = 0.58f;
+        float mcCurlSpeed = 0.85f;
+        float mcCurlFreq = 1.45f;
+        bool  mcShowWireframe = true;
+        bool  mcShowSolid = true;
+
+        float flipRatio = 0.92f;
+        float flipWaveAmp = 0.36f;
+        float flipWaveFreq = 0.85f;
+
+        float wfFlowRate = 22.0f;
+        float wfRestitution = 0.32f;
+        float wfFogDissip = 0.10f;
+
+        float dropSurfTension = 2.6f;
+        float dropAdhesion = 5.0f;
     } params;
 };
 
@@ -280,7 +318,7 @@ bool SceneRunner::loadExternalGltf(const std::string& gltfPath) {
     }
     state_->extBounds = mphys_asset::computeLocalAABB(state_->extModel.meshes[0].positions);
     state_->extLoaded = true;
-    sceneId_ = 14;
+    sceneId_ = 18;
     frame_ = 0;
     camYawOffset_ = 0.0f;
     camPitchOffset_ = 0.0f;
@@ -288,7 +326,7 @@ bool SceneRunner::loadExternalGltf(const std::string& gltfPath) {
 }
 
 void SceneRunner::selectScene(int sceneId) {
-    sceneId_ = std::max(1, std::min(14, sceneId));
+    sceneId_ = std::max(1, std::min(17, sceneId));
     camYawOffset_ = 0.0f;
     camPitchOffset_ = 0.0f;
     reset();
@@ -299,8 +337,8 @@ void SceneRunner::applyUiCommand(const UiCommand& cmd) {
     auto& p = state_->params;
     switch (cmd.kind) {
         case UiCommandKind::SelectScene:
-            if (cmd.intVal >= 1 && cmd.intVal <= 13) selectScene(cmd.intVal);
-            else if (cmd.intVal == 14 && state_->extLoaded) { sceneId_ = 14; frame_ = 0; }
+            if (cmd.intVal >= 1 && cmd.intVal <= 17) selectScene(cmd.intVal);
+            else if (cmd.intVal == 18 && state_->extLoaded) { sceneId_ = 18; frame_ = 0; }
             return;
         case UiCommandKind::TogglePause:
             togglePause();
@@ -347,6 +385,17 @@ void SceneRunner::applyUiCommand(const UiCommand& cmd) {
             else if (cmd.id == "water.damping")  { p.waterDamping = cmd.floatVal; if (sceneId_ == 12) reset(); }
             else if (cmd.id == "water.density")  { p.crateDensity = cmd.floatVal; }
             else if (cmd.id == "water.drag")     { p.waterDrag = cmd.floatVal; }
+            else if (cmd.id == "mc.isoLevel")    { p.mcIsoLevel = cmd.floatVal; if (sceneId_ == 14) state_->s14Mesh = mphys::extractMarchingCubes(state_->s14Field, p.mcIsoLevel, true); }
+            else if (cmd.id == "mc.speed")       { p.mcCurlSpeed = cmd.floatVal; }
+            else if (cmd.id == "mc.freq")        { p.mcCurlFreq = cmd.floatVal; }
+            else if (cmd.id == "flip.ratio")     { p.flipRatio = cmd.floatVal; if (state_->s15Flip) state_->s15Flip->setFlipRatio(p.flipRatio); }
+            else if (cmd.id == "flip.amp")       { p.flipWaveAmp = cmd.floatVal; if (state_->s15Flip) state_->s15Flip->setWaveParams(p.flipWaveAmp, p.flipWaveFreq); }
+            else if (cmd.id == "flip.freq")      { p.flipWaveFreq = cmd.floatVal; if (state_->s15Flip) state_->s15Flip->setWaveParams(p.flipWaveAmp, p.flipWaveFreq); }
+            else if (cmd.id == "wf.flow")        { p.wfFlowRate = cmd.floatVal; if (state_->s16Waterfall) state_->s16Waterfall->setFlowRate(p.wfFlowRate); }
+            else if (cmd.id == "wf.restit")      { p.wfRestitution = cmd.floatVal; if (state_->s16Waterfall) state_->s16Waterfall->setRestitution(p.wfRestitution); }
+            else if (cmd.id == "wf.dissip")      { p.wfFogDissip = cmd.floatVal; if (state_->s16Waterfall) state_->s16Waterfall->setFogDissipation(p.wfFogDissip); }
+            else if (cmd.id == "drop.tension")   { p.dropSurfTension = cmd.floatVal; if (state_->s17Droplet) state_->s17Droplet->setSurfaceTension(p.dropSurfTension); }
+            else if (cmd.id == "drop.adhesion")  { p.dropAdhesion = cmd.floatVal; if (state_->s17Droplet) state_->s17Droplet->setAdhesionStrength(p.dropAdhesion); }
             else if (cmd.id == "water.ripple")   { p.rippleScale = cmd.floatVal; }
             return;
         case UiCommandKind::SetInt:
@@ -362,6 +411,8 @@ void SceneRunner::applyUiCommand(const UiCommand& cmd) {
             else if (cmd.id == "cloth.lra")      { p.clothEnableLRA = cmd.boolVal; if (sceneId_ == 10) reset(); }
             else if (cmd.id == "cloth.capsule")  { p.clothEnableCapsule = cmd.boolVal; if (sceneId_ == 10) reset(); }
             else if (cmd.id == "cloth.selfColl") { p.clothEnableSelfColl = cmd.boolVal; if (sceneId_ == 10) reset(); }
+            else if (cmd.id == "mc.wire")        { p.mcShowWireframe = cmd.boolVal; }
+            else if (cmd.id == "mc.solid")       { p.mcShowSolid = cmd.boolVal; }
             return;
         case UiCommandKind::TriggerAction:
             if (cmd.id == "btn.clothGust" && sceneId_ == 10) {
@@ -383,6 +434,12 @@ void SceneRunner::applyUiCommand(const UiCommand& cmd) {
                 state_->s9Swe->addDrop(24, 24, 3.0, 0.18);
             } else if (cmd.id == "btn.dropSoft" && (sceneId_ == 11 || sceneId_ == 7)) {
                 reset();
+            } else if (cmd.id == "btn.flipPulse" && sceneId_ == 15 && state_->s15Flip) {
+                state_->s15Flip->triggerWavePulse(3.0);
+            } else if (cmd.id == "btn.wfReset" && sceneId_ == 16 && state_->s16Waterfall) {
+                state_->s16Waterfall->reset();
+            } else if (cmd.id == "btn.dropPipette" && sceneId_ == 17 && state_->s17Droplet) {
+                state_->s17Droplet->emitPipetteDroplet();
             }
             return;
     }
@@ -667,6 +724,54 @@ void SceneRunner::reset() {
             state_->s13Rod->setTipTwistPin(true, 2.2);
         }
     }
+
+    // Scene 14: 3D Curl-Noise + Marching Cubes Viscous Isosurface
+    {
+        state_->s14Time = 0.0;
+        state_->s14Particles.clear();
+        for (int ix = -2; ix <= 2; ++ix) {
+            for (int iy = -2; iy <= 2; ++iy) {
+                for (int iz = -2; iz <= 2; ++iz) {
+                    mphys::Vec3 p{ix * 0.19, iy * 0.19, iz * 0.19};
+                    if (p.len() <= 0.56) state_->s14Particles.push_back(p);
+                }
+            }
+        }
+        mphys::splatParticlesToField(state_->s14Field, state_->s14Particles, 0.39);
+        state_->s14Mesh = mphys::extractMarchingCubes(state_->s14Field, state_->params.mcIsoLevel, true);
+    }
+
+    // Scene 15: 3D PIC/FLIP Breaking Wave Tank + Spray/Foam
+    {
+        mphys::Flip3DConfig fcfg;
+        fcfg.nx = 20; fcfg.ny = 12; fcfg.nz = 10;
+        fcfg.dx = 0.15;
+        fcfg.flipRatio = state_->params.flipRatio;
+        fcfg.waveAmplitude = state_->params.flipWaveAmp;
+        fcfg.waveFrequency = state_->params.flipWaveFreq;
+        fcfg.pressureIters = 28;
+        state_->s15Flip = std::make_unique<mphys::FlipFluid3D>(fcfg);
+        state_->s15Flip->triggerWavePulse(2.8);
+    }
+
+    // Scene 16: Terraced Canyon Waterfall + InteractiveFog2D Mist
+    {
+        mphys::WaterfallConfig wcfg;
+        wcfg.flowRate = state_->params.wfFlowRate;
+        wcfg.restitution = state_->params.wfRestitution;
+        wcfg.fogDissipation = state_->params.wfFogDissip;
+        state_->s16Waterfall = std::make_unique<mphys::WaterfallFogSim>(wcfg);
+    }
+
+    // Scene 17: 96-Well Microplate Droplet SPH + Akinci Meniscus
+    {
+        mphys::DropletSphConfig dcfg;
+        dcfg.mode = mphys::DropletMode::MicroplateWell;
+        dcfg.surfaceTension = state_->params.dropSurfTension;
+        dcfg.adhesionStrength = state_->params.dropAdhesion;
+        state_->s17Droplet = std::make_unique<mphys::DropletSph2D>(dcfg);
+        state_->s17Droplet->emitPipetteDroplet();
+    }
 }
 
 void SceneRunner::step(double dt) {
@@ -822,6 +927,18 @@ void SceneRunner::step(double dt) {
         double twistTarget = static_cast<double>(state_->params.cosseratTipTwistDeg) * (3.14159265358979323846 / 180.0) + 0.35 * std::sin(frame_ * 0.09);
         state_->s13Rod->setTipTwistPin(true, twistTarget);
         state_->s13Rod->step(dt, 4, 8);
+    } else if (sceneId_ == 14) {
+        state_->s14Time += dt;
+        mphys::advectParticlesCurl3D(state_->s14Particles, dt, state_->s14Time,
+                                     state_->params.mcCurlFreq, state_->params.mcCurlSpeed, 0.92);
+        mphys::splatParticlesToField(state_->s14Field, state_->s14Particles, 0.39);
+        state_->s14Mesh = mphys::extractMarchingCubes(state_->s14Field, state_->params.mcIsoLevel, true);
+    } else if (sceneId_ == 15 && state_->s15Flip) {
+        state_->s15Flip->step(dt);
+    } else if (sceneId_ == 16 && state_->s16Waterfall) {
+        state_->s16Waterfall->step(dt);
+    } else if (sceneId_ == 17 && state_->s17Droplet) {
+        state_->s17Droplet->step(dt, 4);
     }
 }
 
@@ -1958,7 +2075,288 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         vp.hudLines.push_back({"QUAT NORM ERR  : " + fmt(qErr, 6) + "  | [F] BVH OVERLAY", kColSubText, 1});
         snap.panels.push_back(std::move(vp));
 
-    } else if (sceneId_ == 14 && state_->extLoaded) {
+    } else if (sceneId_ == 14) {
+        snap.headerTitle = "SCENE 14 [SHOT 1]: 3D CURL-NOISE + MARCHING CUBES VISCOUS BLOB  FRAME " + std::to_string(frame_);
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "Divergence-Free Curl-Noise + 256-Case Marching Cubes [F=Wire]";
+        vp.is3D = true;
+        vp.groundY = -1.10f;
+        vp.drawGroundGrid3D = true;
+        vp.cam3D.target = {0.0f, 0.0f, 0.0f};
+        vp.cam3D.yawRad = 0.62f + static_cast<float>(frame_) * 0.012f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.28f + camPitchOffset_;
+        vp.cam3D.distance = 3.15f;
+        vp.cam3D.fovDeg = 42.0f;
+
+        const auto& m = state_->s14Mesh;
+        if (state_->params.mcShowSolid && !m.indices.empty()) {
+            TexturedMeshDraw dm;
+            dm.positions.reserve(m.positions.size());
+            dm.normals.reserve(m.normals.size());
+            dm.uvs.resize(m.positions.size(), {0.5f, 0.5f});
+            for (const auto& p : m.positions) dm.positions.push_back({static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)});
+            for (const auto& n : m.normals)   dm.normals.push_back({static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z)});
+            dm.indices = m.indices;
+            dm.textureId = -1;
+            dm.tint = {242, 134, 92, 255}; // Sculpted warm coral-amber wax
+            dm.doubleSided = true;
+            vp.texturedMeshes.push_back(std::move(dm));
+        }
+        if ((state_->params.mcShowWireframe || showDebug_) && !m.indices.empty()) {
+            const size_t stride = state_->params.mcShowSolid ? 6 : 3;
+            const ColorRGBA wireCol = state_->params.mcShowSolid ? ColorRGBA{125, 226, 252, 150} : ColorRGBA{56, 189, 248, 235};
+            for (size_t i = 0; i + 2 < m.indices.size(); i += stride) {
+                const auto& a = m.positions[m.indices[i]];
+                const auto& b = m.positions[m.indices[i + 1]];
+                const auto& c = m.positions[m.indices[i + 2]];
+                Float3 fa{static_cast<float>(a.x), static_cast<float>(a.y), static_cast<float>(a.z)};
+                Float3 fb{static_cast<float>(b.x), static_cast<float>(b.y), static_cast<float>(b.z)};
+                Float3 fc{static_cast<float>(c.x), static_cast<float>(c.y), static_cast<float>(c.z)};
+                vp.lines3D.push_back({fa, fb, wireCol});
+                vp.lines3D.push_back({fb, fc, wireCol});
+                vp.lines3D.push_back({fc, fa, wireCol});
+            }
+        }
+
+        double divSample = std::abs(mphys::curlNoiseDivergence3D({0.25, -0.15, 0.30}, state_->s14Time, state_->params.mcCurlFreq));
+        vp.badge = "MARCHING CUBES 3D";
+        vp.badgeColor = kColGreen;
+        vp.hudLines.push_back({"ALGORITHM : 3D CURL-NOISE + 256-CASE MARCHING CUBES", kColText, 1});
+        vp.hudLines.push_back({"MESH      : " + std::to_string(m.positions.size()) + " VERTS | " +
+                               std::to_string(m.indices.size() / 3) + " TRIS", kColBodyLine, 1});
+        vp.hudLines.push_back({"|DIV(V)|  : " + fmt(divSample, 7) + "  (ANALYTICALLY DIVERGENCE-FREE)", kColGreen, 1});
+        snap.panels.push_back(std::move(vp));
+
+    } else if (sceneId_ == 15 && state_->s15Flip) {
+        snap.headerTitle = "SCENE 15 [SHOT 2]: 3D PIC/FLIP BREAKING WAVE TANK + FOAM  FRAME " + std::to_string(frame_);
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "3D MAC Staggered PIC/FLIP + SOR Projection + Spray/Foam";
+        vp.is3D = true;
+        vp.groundY = 0.0f;
+        vp.drawGroundGrid3D = false;
+
+        const float lx = static_cast<float>(state_->s15Flip->domainX());
+        const float ly = static_cast<float>(state_->s15Flip->domainY());
+        const float lz = static_cast<float>(state_->s15Flip->domainZ());
+        vp.cam3D.target = {lx * 0.5f, ly * 0.36f, lz * 0.5f};
+        vp.cam3D.yawRad = 0.42f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.30f + camPitchOffset_;
+        vp.cam3D.distance = 4.35f;
+        vp.cam3D.fovDeg = 42.0f;
+
+        // Glass tank wireframe outline
+        Float3 c[8] = {
+            {0,0,0},{lx,0,0},{lx,ly,0},{0,ly,0},
+            {0,0,lz},{lx,0,lz},{lx,ly,lz},{0,ly,lz}
+        };
+        const int edges[12][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}};
+        for (auto& e : edges) vp.lines3D.push_back({c[e[0]], c[e[1]], {110, 145, 185, 220}});
+
+        // Moving left wave-maker paddle
+        const float px = static_cast<float>(state_->s15Flip->paddleX());
+        Box3DItem paddle;
+        paddle.center = {px * 0.5f, ly * 0.42f, lz * 0.5f};
+        paddle.halfExtents = {0.03f, ly * 0.40f, lz * 0.46f};
+        paddle.rot = {1, 0, 0, 0};
+        paddle.fill = {72, 92, 122, 190};
+        paddle.wire = {148, 178, 214, 255};
+        vp.boxes3D.push_back(paddle);
+
+        // Beer-Lambert depth-colored FLIP fluid particles (subsampled cleanly for crisp 3D boxes)
+        const auto& pts = state_->s15Flip->particles();
+        for (const auto& p : pts) {
+            const float hNorm = std::clamp(static_cast<float>(p.pos.y) / (ly * 0.65f), 0.0f, 1.0f);
+            const float spdNorm = std::clamp(static_cast<float>(p.vel.len()) / 2.6f, 0.0f, 1.0f);
+            // Deep ocean navy -> bright turquoise -> white crest
+            const uint8_t cr = static_cast<uint8_t>(std::clamp(18.0f + 95.0f * hNorm + 95.0f * spdNorm, 0.0f, 255.0f));
+            const uint8_t cg = static_cast<uint8_t>(std::clamp(85.0f + 125.0f * hNorm + 45.0f * spdNorm, 0.0f, 255.0f));
+            const uint8_t cb = static_cast<uint8_t>(std::clamp(155.0f + 85.0f * hNorm + 15.0f * spdNorm, 0.0f, 255.0f));
+            Box3DItem b;
+            b.center = {static_cast<float>(p.pos.x), static_cast<float>(p.pos.y), static_cast<float>(p.pos.z)};
+            b.halfExtents = {0.044f, 0.044f, 0.044f};
+            b.rot = {1, 0, 0, 0};
+            b.fill = {cr, cg, cb, 230};
+            b.wire = {0, 0, 0, 0};
+            vp.boxes3D.push_back(b);
+        }
+
+        // White spray & foam secondary particles
+        for (const auto& dp : state_->s15Flip->diffuseParticles()) {
+            const uint8_t a = static_cast<uint8_t>(std::clamp((dp.life / std::max(0.05f, dp.maxLife)) * 245.0f, 50.0f, 250.0f));
+            Box3DItem b;
+            b.center = {static_cast<float>(dp.pos.x), static_cast<float>(dp.pos.y), static_cast<float>(dp.pos.z)};
+            b.halfExtents = {0.032f, 0.032f, 0.032f};
+            b.rot = {1, 0, 0, 0};
+            b.fill = {238, 248, 255, a};
+            b.wire = {0, 0, 0, 0};
+            vp.boxes3D.push_back(b);
+        }
+
+        vp.badge = "3D PIC/FLIP + FOAM";
+        vp.badgeColor = kColBodyLine;
+        vp.hudLines.push_back({"GRID      : 20x12x10 MAC STAGGERED | FLIP=" + fmt(state_->params.flipRatio, 2), kColText, 1});
+        vp.hudLines.push_back({"SOR DIV   : " + fmt(state_->s15Flip->lastPreProjMaxDiv(), 3) + " -> " +
+                               fmt(state_->s15Flip->lastPostProjMaxDiv(), 4), kColGreen, 1});
+        vp.hudLines.push_back({"PARTICLES : " + std::to_string(pts.size()) + " FLUID | " +
+                               std::to_string(state_->s15Flip->diffuseParticles().size()) + " SPRAY/FOAM", kColBodyLine, 1});
+        snap.panels.push_back(std::move(vp));
+
+    } else if (sceneId_ == 16 && state_->s16Waterfall) {
+        snap.headerTitle = "SCENE 16 [SHOT 3]: TERRACED CANYON WATERFALL + MIST FOG  FRAME " + std::to_string(frame_);
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "Contour Terraced Canyon + Splash Particles + 3D Mist Plume";
+        vp.is3D = true;
+        vp.groundY = 0.0f;
+        vp.drawGroundGrid3D = false;
+        vp.cam3D.target = {0.0f, 0.95f, 0.15f};
+        vp.cam3D.yawRad = 0.58f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.36f + camPitchOffset_;
+        vp.cam3D.distance = 6.20f;
+        vp.cam3D.fovDeg = 42.0f;
+
+        // 1. Terraced canyon heightfield 3D mesh (30x30)
+        {
+            const int gN = 30;
+            const double halfD = state_->s16Waterfall->config().domainHalf;
+            const double span = 2.0 * halfD;
+            TexturedMeshDraw tm;
+            tm.positions.resize(static_cast<size_t>(gN * gN));
+            tm.normals.resize(static_cast<size_t>(gN * gN));
+            tm.uvs.resize(static_cast<size_t>(gN * gN));
+            for (int j = 0; j < gN; ++j) {
+                for (int i = 0; i < gN; ++i) {
+                    const double wx = -halfD + span * (static_cast<double>(i) / (gN - 1));
+                    const double wz = -halfD + span * (static_cast<double>(j) / (gN - 1));
+                    const double wy = state_->s16Waterfall->heightAt(wx, wz);
+                    const mphys::Vec3 wn = state_->s16Waterfall->normalAt(wx, wz);
+                    const size_t id = static_cast<size_t>(j * gN + i);
+                    tm.positions[id] = {static_cast<float>(wx), static_cast<float>(wy), static_cast<float>(wz)};
+                    tm.normals[id]   = {static_cast<float>(wn.x), static_cast<float>(wn.y), static_cast<float>(wn.z)};
+                    tm.uvs[id]       = {static_cast<float>(i) / (gN - 1), static_cast<float>(j) / (gN - 1)};
+                }
+            }
+            for (int j = 0; j < gN - 1; ++j) {
+                for (int i = 0; i < gN - 1; ++i) {
+                    uint32_t a = static_cast<uint32_t>(j * gN + i);
+                    uint32_t b = a + 1;
+                    uint32_t c = a + static_cast<uint32_t>(gN);
+                    uint32_t d = c + 1;
+                    tm.indices.push_back(a); tm.indices.push_back(c); tm.indices.push_back(b);
+                    tm.indices.push_back(b); tm.indices.push_back(c); tm.indices.push_back(d);
+                }
+            }
+            tm.textureId = -1;
+            tm.tint = {104, 124, 118, 255}; // Slate-moss terraced canyon rock
+            tm.doubleSided = true;
+            vp.texturedMeshes.push_back(std::move(tm));
+        }
+
+        // 2. Translucent 3D mist plume layer hovering over the bottom plunge pool
+        {
+            const int nx = state_->s16Waterfall->mistNx();
+            const int nz = state_->s16Waterfall->mistNz();
+            const auto& md = state_->s16Waterfall->mistDensity();
+            TextureRGBA mistTex;
+            mistTex.width = nx;
+            mistTex.height = nz;
+            mistTex.rgba.resize(static_cast<size_t>(nx * nz * 4));
+            for (int j = 0; j < nz; ++j) {
+                for (int i = 0; i < nx; ++i) {
+                    const size_t src = static_cast<size_t>(j * nx + i);
+                    const double d = std::clamp(md[src], 0.0, 1.0);
+                    const uint8_t alpha = static_cast<uint8_t>(std::clamp((d - 0.04) * 235.0, 0.0, 215.0));
+                    mistTex.rgba[src * 4 + 0] = 224;
+                    mistTex.rgba[src * 4 + 1] = 242;
+                    mistTex.rgba[src * 4 + 2] = 252;
+                    mistTex.rgba[src * 4 + 3] = alpha;
+                }
+            }
+            const int mistTexId = static_cast<int>(snap.textures.size());
+            snap.textures.push_back(std::move(mistTex));
+
+            const float s = static_cast<float>(state_->s16Waterfall->config().domainHalf);
+            TexturedMeshDraw fm;
+            fm.positions = {{-s, 0.42f, -s}, {s, 0.42f, -s}, {s, 0.42f, s}, {-s, 0.42f, s}};
+            fm.normals   = {{0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}};
+            fm.uvs       = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+            fm.indices   = {0, 2, 1, 0, 3, 2};
+            fm.textureId = mistTexId;
+            fm.doubleSided = true;
+            fm.alphaBlend = true;
+            vp.texturedMeshes.push_back(std::move(fm));
+        }
+
+        // 3. Cascading waterfall & splash particles
+        for (const auto& p : state_->s16Waterfall->particles()) {
+            Box3DItem b;
+            b.center = {static_cast<float>(p.pos.x), static_cast<float>(p.pos.y), static_cast<float>(p.pos.z)};
+            b.halfExtents = p.splashed ? Float3{0.048f, 0.048f, 0.048f} : Float3{0.038f, 0.055f, 0.038f};
+            b.rot = {1, 0, 0, 0};
+            b.fill = p.splashed ? ColorRGBA{225, 245, 255, 235} : ColorRGBA{88, 206, 248, 235};
+            b.wire = {0, 0, 0, 0};
+            vp.boxes3D.push_back(b);
+        }
+
+        vp.badge = "WATERFALL + MIST";
+        vp.badgeColor = kColBodyLine;
+        vp.hudLines.push_back({"TERRAIN   : 4-STEP TERRACED CANYON HEIGHTFIELD", kColText, 1});
+        vp.hudLines.push_back({"DROPS     : " + std::to_string(state_->s16Waterfall->particles().size()) +
+                               " | PENETRATION: " + fmt(state_->s16Waterfall->maxTerrainPenetration(), 5) + " M", kColGreen, 1});
+        vp.hudLines.push_back({"POOL MIST : " + fmt(state_->s16Waterfall->averagePoolMist(), 3) + " (INTERACTIVE FOG 2D)", kColBodyLine, 1});
+        snap.panels.push_back(std::move(vp));
+
+    } else if (sceneId_ == 17 && state_->s17Droplet) {
+        snap.headerTitle = "SCENE 17 [SHOT 4]: 96-WELL MICROPLATE DROPLET + MENISCUS  FRAME " + std::to_string(frame_);
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "Akinci 2013 Cohesion + Curvature + Wall Adhesion SPH";
+        vp.is3D = false;
+        vp.cam2DCenter = {0.0f, 0.72f};
+        vp.cam2DViewHeight = 1.95f;
+        vp.drawGrid2D = true;
+
+        const auto& cfg = state_->s17Droplet->config();
+        const float wl = static_cast<float>(cfg.wellLeft);
+        const float wr = static_cast<float>(cfg.wellRight);
+        const float wb = static_cast<float>(cfg.wellBottom);
+        const float wt = static_cast<float>(cfg.wellTop);
+
+        // Microplate glass well walls (thick translucent slate-blue side & bottom blocks)
+        vp.boxes2D.push_back({{wl - 0.07f, 0.5f * (wb + wt)}, {0.07f, 0.5f * (wt - wb)}, 0.0f, {54, 74, 102, 230}, {120, 165, 215, 255}});
+        vp.boxes2D.push_back({{wr + 0.07f, 0.5f * (wb + wt)}, {0.07f, 0.5f * (wt - wb)}, 0.0f, {54, 74, 102, 230}, {120, 165, 215, 255}});
+        vp.boxes2D.push_back({{0.0f, wb - 0.06f}, {0.5f * (wr - wl) + 0.14f, 0.06f}, 0.0f, {54, 74, 102, 230}, {120, 165, 215, 255}});
+
+        // Pipette nozzle at top center
+        vp.boxes2D.push_back({{0.0f, wt + 0.08f}, {0.055f, 0.10f}, 0.0f, {165, 185, 208, 230}, {220, 235, 250, 255}});
+
+        // Fluid particles (Akinci SPH)
+        for (const auto& p : state_->s17Droplet->particles()) {
+            const float nearWall = static_cast<float>(std::min(p.pos.x - cfg.wellLeft, cfg.wellRight - p.pos.x));
+            const bool climbing = (nearWall < 0.14f);
+            ColorRGBA fill = climbing ? ColorRGBA{125, 226, 255, 240} : ColorRGBA{46, 178, 242, 235};
+            vp.circles2D.push_back({{static_cast<float>(p.pos.x), static_cast<float>(p.pos.y)}, 0.038f, fill, {185, 242, 255, 210}});
+        }
+
+        // Meniscus diagnostic reference lines (wall Y vs center Y)
+        const float wy = static_cast<float>(state_->s17Droplet->wallSurfaceY());
+        const float cy = static_cast<float>(state_->s17Droplet->centerSurfaceY());
+        vp.lines2D.push_back({{wl, wy}, {wr, wy}, {74, 222, 128, 220}, 2.0f});
+        vp.lines2D.push_back({{wl, cy}, {wr, cy}, {250, 204, 21, 220}, 2.0f});
+
+        const double delta = state_->s17Droplet->meniscusDeltaY();
+        const bool isConcave = (delta > 0.01);
+        vp.badge = isConcave ? "CONCAVE MENISCUS" : "FLAT / CONVEX";
+        vp.badgeColor = isConcave ? kColGreen : ColorRGBA{250, 204, 21, 255};
+        vp.hudLines.push_back({"MODEL     : AKINCI 2013 COHESION + CURVATURE + ADHESION", kColText, 1});
+        vp.hudLines.push_back({"MENISCUS  : WALL_Y - CENTER_Y = " + fmt(delta, 4) + " M", kColGreen, 1});
+        vp.hudLines.push_back({"PARAMS    : TENSION=" + fmt(state_->params.dropSurfTension, 2) +
+                               " | ADHESION=" + fmt(state_->params.dropAdhesion, 2), kColBodyLine, 1});
+        snap.panels.push_back(std::move(vp));
+
+    } else if (sceneId_ == 18 && state_->extLoaded) {
         snap.headerTitle = "EXTERNAL GLTF PREVIEW: " + state_->extModel.sourcePath + "  FRAME " + std::to_string(frame_);
         for (const auto& t : state_->extModel.textures) {
             snap.textures.push_back({t.width, t.height, t.rgba});
@@ -2040,10 +2438,14 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             {10, "10. [Biz1] Mannequin + Cape Cloth"},
             {11, "11. [Biz2] VBD Cushion + 3D Fog"},
             {12, "12. [Biz3] Water Basin + Crates"},
-            {13, "13. [Biz4] Islands + Cosserat Ribbon"}
+            {13, "13. [Biz4] Islands + Cosserat Ribbon"},
+            {14, "14. [Shot1] Curl-Noise + Marching Cubes"},
+            {15, "15. [Shot2] 3D FLIP Breaking Wave"},
+            {16, "16. [Shot3] Canyon Waterfall + Mist"},
+            {17, "17. [Shot4] 96-Well Droplet Meniscus"}
         };
         if (state_->extLoaded) {
-            ui.scenes.push_back({14, "14. External --gltf Model"});
+            ui.scenes.push_back({18, "18. External --gltf Model"});
         }
 
         const auto& p = state_->params;
@@ -2136,6 +2538,42 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
                                    std::to_string(state_->s13World->awakeBodyCount()), {74, 222, 128, 255});
                 addMetric("m.qer", "Quat Norm Err", fmt(state_->s13Rod->maxQuatNormError(), 6), {125, 211, 252, 255});
             }
+        } else if (sceneId_ == 14) {
+            addHeader("h.mc", "Curl-Noise + Marching Cubes");
+            addFloat("mc.isoLevel", "Iso Threshold", p.mcIsoLevel, 0.20f, 1.20f, "%.2f");
+            addFloat("mc.speed", "Curl Speed", p.mcCurlSpeed, 0.0f, 2.0f, "%.2f");
+            addFloat("mc.freq", "Curl Frequency", p.mcCurlFreq, 0.5f, 2.8f, "%.2f");
+            addBool("mc.solid", "Solid Wax Mesh", p.mcShowSolid);
+            addBool("mc.wire", "Wireframe Overlay", p.mcShowWireframe);
+            addHeader("h.mcmet", "Live Diagnostics");
+            addMetric("m.mctri", "Triangles", std::to_string(state_->s14Mesh.indices.size() / 3), {125, 211, 252, 255});
+            addMetric("m.mcvrt", "Vertices",  std::to_string(state_->s14Mesh.positions.size()), {74, 222, 128, 255});
+        } else if (sceneId_ == 15 && state_->s15Flip) {
+            addHeader("h.flp", "3D PIC/FLIP Wave Solver");
+            addFloat("flip.ratio", "FLIP Ratio", p.flipRatio, 0.0f, 1.0f, "%.2f");
+            addFloat("flip.amp", "Wave Amplitude", p.flipWaveAmp, 0.0f, 0.60f, "%.2f m");
+            addFloat("flip.freq", "Wave Frequency", p.flipWaveFreq, 0.2f, 1.8f, "%.2f Hz");
+            addBtn("btn.flipPulse", "Trigger Wave Pulse");
+            addHeader("h.flpmet", "Live Diagnostics");
+            addMetric("m.fdiv", "Post-Proj Div", fmt(state_->s15Flip->lastPostProjMaxDiv(), 4), {74, 222, 128, 255});
+            addMetric("m.ffoam", "Spray / Foam", std::to_string(state_->s15Flip->diffuseParticles().size()), {125, 211, 252, 255});
+        } else if (sceneId_ == 16 && state_->s16Waterfall) {
+            addHeader("h.wf", "Terraced Waterfall & Mist");
+            addFloat("wf.flow", "Flow Rate", p.wfFlowRate, 4.0f, 36.0f, "%.0f /f");
+            addFloat("wf.restit", "Rock Bounce", p.wfRestitution, 0.0f, 0.75f, "%.2f");
+            addFloat("wf.dissip", "Fog Dissipation", p.wfFogDissip, 0.02f, 0.45f, "%.2f");
+            addBtn("btn.wfReset", "Reset Waterfall");
+            addHeader("h.wfmet", "Live Diagnostics");
+            addMetric("m.wfmist", "Pool Mist", fmt(state_->s16Waterfall->averagePoolMist(), 3), {125, 211, 252, 255});
+            addMetric("m.wfpen",  "Terrain Pen", fmt(state_->s16Waterfall->maxTerrainPenetration(), 5) + " m", {74, 222, 128, 255});
+        } else if (sceneId_ == 17 && state_->s17Droplet) {
+            addHeader("h.drp", "Akinci 2013 SPH Meniscus");
+            addFloat("drop.tension", "Surface Tension", p.dropSurfTension, 0.5f, 6.0f, "%.2f");
+            addFloat("drop.adhesion", "Wall Adhesion", p.dropAdhesion, -2.5f, 6.5f, "%.2f");
+            addBtn("btn.dropPipette", "Drop Pipette Liquid");
+            addHeader("h.drpmet", "Live Diagnostics");
+            addMetric("m.dmen", "Wall - Center Y", fmt(state_->s17Droplet->meniscusDeltaY(), 4) + " m", {74, 222, 128, 255});
+            addMetric("m.dpts", "SPH Particles", std::to_string(state_->s17Droplet->particles().size()), {125, 211, 252, 255});
         } else if (sceneId_ == 3 || sceneId_ == 5) {
             addHeader("h.cl", "Cloth Simulation");
             addFloat("cloth.gravityY", "Gravity Y", p.clothGravityY, -20.0f, -1.0f, "%.2f");
