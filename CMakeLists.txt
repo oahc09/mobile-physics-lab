@@ -58,6 +58,10 @@ add_library(mphys STATIC
     src/fluid.cpp
     src/mpm.cpp
     src/shallow_water.cpp
+    src/isosurface.cpp
+    src/flip3d.cpp
+    src/droplet_sph.cpp
+    src/waterfall.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
 
