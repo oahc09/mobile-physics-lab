@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mphys_vis/render_snapshot.hpp"
+#include "mphys_ext/renderer/render_snapshot.hpp"
 #include <memory>
 #include <string>
 

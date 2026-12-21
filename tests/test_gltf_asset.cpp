@@ -1,22 +1,50 @@
 #include "mphys/softbody.hpp"
 #include "mphys/test_framework.hpp"
-#include "mphys_asset/gltf_loader.hpp"
-#include "mphys_asset/mesh_binding.hpp"
+#include "mphys_ext/gltf/gltf_loader.hpp"
+#include "mphys_ext/gltf/mesh_binding.hpp"
 
 #include <cmath>
 #include <iostream>
 #include <string>
 #include <vector>
 
+#include <filesystem>
+
 #ifndef MPHYS_ASSETS_DIR
 #define MPHYS_ASSETS_DIR "assets/models"
 #endif
+
+// Locate assets/models/ robustly: compiled source path first, then paths relative to the
+// current working directory (repo root, build/, build/samples/, ...) and to the executable.
+inline std::string resolveModelsDir(const char* argv0 = nullptr) {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> candidates;
+    candidates.push_back(fs::path(MPHYS_ASSETS_DIR));
+    const fs::path rel = fs::path("assets") / "models";
+    candidates.push_back(rel);
+    candidates.push_back(fs::path("..") / rel);
+    candidates.push_back(fs::path("..") / ".." / rel);
+    candidates.push_back(fs::path("..") / ".." / ".." / rel);
+    if (argv0 && *argv0) {
+        std::error_code ec;
+        fs::path exeDir = fs::absolute(fs::path(argv0), ec).parent_path();
+        if (!exeDir.empty()) {
+            candidates.push_back(exeDir / rel);
+            candidates.push_back(exeDir / ".." / rel);
+        }
+    }
+    for (const auto& c : candidates) {
+        std::error_code ec;
+        if (fs::is_directory(c, ec)) return c.string();
+    }
+    return std::string(MPHYS_ASSETS_DIR);
+}
 
 int main() {
     mphys::TestSuite suite("gltf_asset");
     std::cout << "\n[Suite 10] glTF/GLB Asset Loading, Embedded PNG Textures & Tetrahedral Cage Binding\n";
 
-    const std::string base = std::string(MPHYS_ASSETS_DIR) + "/";
+    const std::string base = resolveModelsDir() + "/";
     const std::vector<std::string> files = {
         "mannequin_torso.glb",
         "fabric_cape.glb",

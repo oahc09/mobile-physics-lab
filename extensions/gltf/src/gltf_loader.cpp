@@ -10,7 +10,7 @@
 #include "cgltf.h"
 #include "stb_image.h"
 
-#include "mphys_asset/gltf_loader.hpp"
+#include "mphys_ext/gltf/gltf_loader.hpp"
 
 #include <cmath>
 #include <cstring>

@@ -1,4 +1,4 @@
-#include "mphys_vis/scene_runner.hpp"
+#include "mphys_samples/scene_runner.hpp"
 #include "sdl3_backend.hpp"
 
 #include <chrono>

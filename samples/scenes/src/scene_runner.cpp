@@ -1,4 +1,4 @@
-#include "mphys_vis/scene_runner.hpp"
+#include "mphys_samples/scene_runner.hpp"
 
 #include "mphys/cloth.hpp"
 #include "mphys/cloth3d.hpp"
@@ -14,12 +14,40 @@
 #include "mphys/cosserat.hpp"
 #include "mphys/scheduling.hpp"
 #include "mphys/softbody.hpp"
-#include "mphys_asset/gltf_loader.hpp"
-#include "mphys_asset/mesh_binding.hpp"
+#include "mphys_ext/gltf/gltf_loader.hpp"
+#include "mphys_ext/gltf/mesh_binding.hpp"
+
+#include <filesystem>
 
 #ifndef MPHYS_ASSETS_DIR
 #define MPHYS_ASSETS_DIR "assets/models"
 #endif
+
+// Locate assets/models/ robustly: compiled source path first, then paths relative to the
+// current working directory (repo root, build/, build/samples/, ...) and to the executable.
+inline std::string resolveModelsDir(const char* argv0 = nullptr) {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> candidates;
+    candidates.push_back(fs::path(MPHYS_ASSETS_DIR));
+    const fs::path rel = fs::path("assets") / "models";
+    candidates.push_back(rel);
+    candidates.push_back(fs::path("..") / rel);
+    candidates.push_back(fs::path("..") / ".." / rel);
+    candidates.push_back(fs::path("..") / ".." / ".." / rel);
+    if (argv0 && *argv0) {
+        std::error_code ec;
+        fs::path exeDir = fs::absolute(fs::path(argv0), ec).parent_path();
+        if (!exeDir.empty()) {
+            candidates.push_back(exeDir / rel);
+            candidates.push_back(exeDir / ".." / rel);
+        }
+    }
+    for (const auto& c : candidates) {
+        std::error_code ec;
+        if (fs::is_directory(c, ec)) return c.string();
+    }
+    return std::string(MPHYS_ASSETS_DIR);
+}
 
 #include <algorithm>
 #include <cmath>
@@ -511,7 +539,7 @@ void SceneRunner::reset() {
 
     // Scene 10: Mannequin + Textured Fabric Cape
     {
-        const std::string base = std::string(MPHYS_ASSETS_DIR) + "/";
+        const std::string base = resolveModelsDir() + "/";
         bool okM = mphys_asset::loadGltfModel(base + "mannequin_torso.glb", state_->s10Mannequin);
         bool okC = mphys_asset::loadGltfModel(base + "fabric_cape.glb", state_->s10Cape);
         state_->s10Ready = (okM && okC);
@@ -539,7 +567,7 @@ void SceneRunner::reset() {
 
     // Scene 11: Textured Soft Cushion (VBD Tet Cage) + 3D Interactive Ground Fog
     {
-        const std::string base = std::string(MPHYS_ASSETS_DIR) + "/";
+        const std::string base = resolveModelsDir() + "/";
         bool okCu = mphys_asset::loadGltfModel(base + "soft_cushion.glb", state_->s11Cushion);
         bool okSt = mphys_asset::loadGltfModel(base + "stone_basin.glb", state_->s11Stone);
         state_->s11Ready = (okCu && okSt);
@@ -568,7 +596,7 @@ void SceneRunner::reset() {
 
     // Scene 12: Stone Basin + ShallowWater2D + 4 Buoyant Textured Wood Crates
     {
-        const std::string base = std::string(MPHYS_ASSETS_DIR) + "/";
+        const std::string base = resolveModelsDir() + "/";
         bool okB = mphys_asset::loadGltfModel(base + "stone_basin.glb", state_->s12Basin);
         bool okC = mphys_asset::loadGltfModel(base + "wood_crate.glb", state_->s12Crate);
         state_->s12Ready = (okB && okC);
@@ -601,7 +629,7 @@ void SceneRunner::reset() {
 
     // Scene 13: Multi-Island Crate Stacking/Sleeping + Cosserat Rod Textured Ribbon
     {
-        const std::string base = std::string(MPHYS_ASSETS_DIR) + "/";
+        const std::string base = resolveModelsDir() + "/";
         bool okC = mphys_asset::loadGltfModel(base + "wood_crate.glb", state_->s13Crate);
         bool okF = mphys_asset::loadGltfModel(base + "stone_basin.glb", state_->s13Floor);
         bool okR = mphys_asset::loadGltfModel(base + "fabric_cape.glb", state_->s13Ribbon);

@@ -2,7 +2,7 @@
 
 #include <cstdint>
 #include <string>
-#include "mphys_vis/ui_panel.hpp"
+#include "mphys_ext/renderer/ui_panel.hpp"
 #include <vector>
 
 namespace mphys_vis {

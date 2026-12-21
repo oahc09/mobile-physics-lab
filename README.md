@@ -24,7 +24,7 @@
 
 ```text
 mobile-physics-cpp/
-├── CMakeLists.txt                     # CMake 3.16+, C++17, -O2 -Wall -Wextra, 零警告编译
+├── CMakeLists.txt                     # 精简顶层入口：统一编译开关 + add_subdirectory（CMake 3.16+, C++17, -O2 -Wall -Wextra）
 ├── README.md
 ├── include/mphys/
 │   ├── math.hpp / math3d.hpp          # Vec2/Vec3/Mat3/Quat、世界惯性张量、NxN 高斯消元
@@ -43,17 +43,27 @@ mobile-physics-cpp/
 │   ├── scheduling.hpp                 # [Ch9] Island Builder、整岛休眠、C++17 JobPool
 │   ├── test_framework.hpp             # 零依赖 PASS/FAIL 断言与格式化工具
 │   └── verify_suites*.hpp             # 全部 9 套理论验证（56 项断言）
-├── src/                               # [Layer 1] 核心静态库 libmphys.a 实现 + physics_verify 入口（100% 零第三方依赖）
-├── third_party/                       # cgltf.h + stb_image.h (仅 mphys_asset) + ocornut/imgui v1.91.9b (仅 mphys_vis_sdl3)
-├── asset/                             # [Layer 2] mphys_asset：.glb/.gltf 与 PNG 纹理导入、平滑法线重算、四面体笼重心坐标绑定
-│   ├── include/mphys_asset/           # gltf_loader.hpp / mesh_binding.hpp
-│   └── src/                           # gltf_loader.cpp / mesh_binding.cpp
-├── assets/models/                     # 5 个标准 glTF 2.0 .glb 测试资产（内嵌 256×256 PNG 纹理、UV、法线）
-├── tools/generate_glb_assets.py       # 可复现生成 5 个标准 .glb 资产的 Python 脚本
-├── tests/                             # 11 个独立 ctest 单元测试可执行文件（含 test_gltf_asset、test_ui_panel）
-└── vis/                               # [Layer 3 & 4] 可选 SDL3 可视化层（Android NDK 默认 OFF）
-    ├── include/mphys_vis/             # [Layer 3] 纯渲染与参数契约：render_snapshot.hpp / ui_panel.hpp / render_backend.hpp / scene_runner.hpp
-    └── src/                           # scene_runner.cpp (无SDL3) / sdl3_backend.cpp (Z-Buffer 纹理光照光栅器，无mphys/cgltf) / main_vis.cpp
+├── src/                               # 1. 核心静态库 libmphys.a 实现 + physics_verify 入口（100% 零第三方依赖）
+├── extensions/                        # 2. 可复用扩展库（不含任何具体业务 Demo 场景）
+│   ├── gltf/                          #    target mphys_ext_gltf（别名 mphys::ext_gltf）：.glb/.gltf + PNG 纹理导入、平滑法线重算、四面体笼重心坐标绑定
+│   │   ├── CMakeLists.txt             #    仅此处私有 SYSTEM 包含 third_party/cgltf.h 与 stb_image.h
+│   │   ├── include/mphys_ext/gltf/    #    gltf_loader.hpp / mesh_binding.hpp
+│   │   └── src/                       #    gltf_loader.cpp / mesh_binding.cpp
+│   └── renderer/                      #    纯渲染/参数契约 + SDL3/Dear ImGui 后端
+│       ├── CMakeLists.txt             #    target mphys_ext_renderer_contract (INTERFACE) 与 mphys_ext_renderer_sdl3（私有构建 imgui_sdl3）
+│       ├── include/mphys_ext/renderer/#    render_snapshot.hpp / render_backend.hpp / ui_panel.hpp
+│       └── src/                       #    sdl3_backend.hpp / sdl3_backend.cpp（唯一 #include <SDL3/SDL.h> 与 <imgui.h>）
+├── samples/                           # 3. 业务 Demo 与渲染效果展示统一入口（消费 mphys + extensions）
+│   ├── CMakeLists.txt                 #    target mphys_sample_scenes 与 physics_vis
+│   ├── scenes/                        #    场景适配层（零 SDL3、零 ImGui 头）
+│   │   ├── include/mphys_samples/     #    scene_runner.hpp
+│   │   └── src/                       #    scene_runner.cpp（自动定位 assets/models/）
+│   └── showcase/main.cpp              #    physics_vis 展示程序入口（组装 sample scenes + SDL3/ImGui 后端）
+├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，11 套，含 test_gltf_asset、test_ui_panel）
+├── assets/models/                     # 5. 纯静态资源：5 个标准 glTF 2.0 .glb（内嵌 256×256 PNG 纹理、UV、法线），不放源码
+├── tools/generate_glb_assets.py       # 6. 可复现生成 5 个标准 .glb 资产的 Python 脚本
+├── third_party/                       # 7. 第三方源码：cgltf.h + stb_image.h（仅 extensions/gltf）+ ocornut/imgui v1.91.9b（仅 extensions/renderer）
+└── docs/                              # 8. 文档与实测截图（docs/vis/*.png）
 ```
 
 ## 一键编译与运行
@@ -66,7 +76,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-### 2. Android NDK 交叉编译（`arm64-v8a`，自动关闭 SDL3 可视化层）
+### 2. Android NDK 交叉编译（`arm64-v8a`，自动关闭渲染扩展与 samples）
 ```bash
 export ANDROID_NDK=/workspace/android-sdk/ndk/27.3.13750724
 TOOLCHAIN="$ANDROID_NDK/build/cmake/android.toolchain.cmake"
@@ -103,23 +113,43 @@ cmake --build build-android-arm64 -j
    - **2D 浅水高度场**：Rusanov 守恒通量体积误差 `0.0000%`，`0.035ms/步`；
    - **2D 交互地面雾**：半拉格朗日对流非负（`minRho = 0.0042`），角色尾迹清晰排开（`0.019 vs 0.850`）。
 
-## 四层严格解耦架构 + glTF 2.0 纹理光照渲染后端
+## 模块分层与依赖架构（算法核心 → 可复用扩展 → samples 展示入口 ← tests 回归）
 
-工程采用 CMake 链接期强制隔离的 **四层单向解耦架构**（Android NDK 下 `MPHYS_BUILD_VIS` 自动为 `OFF`，`libmphys.a` 保持 100% 零第三方依赖）：
+工程按 **算法核心 / 可复用扩展 / samples 业务 Demo 与展示入口 / tests 自动化测试** 组织，CMake 链接期强制隔离（Android NDK 下渲染扩展与 samples 自动为 `OFF`，`libmphys.a` 保持 100% 零第三方依赖）：
 
 ```text
-  [Layer 1: 纯算法核心 libmphys.a]         100% 纯物理 C++17，零第三方依赖（无 cgltf / stb_image / SDL3）
-                 ▲
-                 │ 只读物理网格与四面体笼结构
-  [Layer 2: 资产绑定层 mphys_asset]        asset/（唯一私有包含 third_party/cgltf.h & stb_image.h，无 SDL3）
-                 ▲                         .glb/.gltf + 内嵌 PNG 解码、recomputeSmoothNormals、四面体笼重心坐标绑定
-                 │
-  [Layer 3: 渲染契约与场景适配]            vis/include/mphys_vis/ + scene_runner.cpp（无 <SDL3/SDL.h>）
-                 │ 生成纯数据快照 FrameSnapshot（TextureRGBA / TexturedMeshDraw / showDebugOverlay）
-                 ▼
-  [Layer 4: SDL3 + ImGui 渲染后端]         vis/src/sdl3_backend.cpp（唯一 #include <SDL3/SDL.h> & <imgui.h>，无 mphys/cgltf）
-                                           软件 Z-Buffer 纹理光照光栅化 + Dear ImGui v1.91.9b 实时参数调节面板（支持无头离屏渲染）
+  [1. 纯算法核心  include/mphys + src → libmphys.a]      100% 纯物理 C++17，零第三方依赖
+          ▲                         ▲
+          │                         │
+  [2a. extensions/gltf              │
+       mphys_ext_gltf]              │     唯一私有包含 cgltf.h / stb_image.h；无 SDL3
+          ▲                         │
+          │                         │
+  [3. samples/scenes                │
+      mphys_sample_scenes] ─────────┘     场景适配层：mphys + gltf 扩展 + 渲染契约；无 SDL3 / ImGui
+          │ 生成纯数据 FrameSnapshot / UiPanelSnapshot，接收 UiCommand
+          ▼
+  [2b. extensions/renderer
+       mphys_ext_renderer_contract]       纯数据结构：render_snapshot / render_backend / ui_panel
+          ▲
+          │ 实现 IRenderBackend
+  [2b. extensions/renderer
+       mphys_ext_renderer_sdl3]           唯一 #include <SDL3/SDL.h> 与 <imgui.h>；Z-Buffer 纹理光照 + ImGui 参数面板
+          ▲
+          │
+  [3. samples/showcase/main.cpp → physics_vis]   展示入口：组装 sample scenes + SDL3/ImGui 后端，输出到 ${CMAKE_BINARY_DIR}/physics_vis
 ```
+
+### CMake 编译开关
+
+| 开关 | 桌面默认 | Android 默认 | 说明 |
+| --- | --- | --- | --- |
+| `MPHYS_BUILD_TESTS` | ON | ON | 自动化测试与 `ctest` |
+| `MPHYS_BUILD_EXT_GLTF` | ON | ON | 可复用 glTF/GLB 扩展 `mphys_ext_gltf` |
+| `MPHYS_BUILD_EXT_RENDERER` | ON | OFF | 渲染契约 + SDL3/ImGui 后端 |
+| `MPHYS_BUILD_SAMPLES` | ON | OFF | 场景 Demo + `physics_vis` 展示入口 |
+
+旧开关 `-DMPHYS_BUILD_VIS=OFF/ON` 仍兼容，会同时映射到 `MPHYS_BUILD_EXT_RENDERER` 与 `MPHYS_BUILD_SAMPLES`。
 
 ### 交互、自定义 `--gltf` 模型预览与无头截图命令
 ```bash

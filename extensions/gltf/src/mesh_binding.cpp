@@ -1,4 +1,4 @@
-#include "mphys_asset/mesh_binding.hpp"
+#include "mphys_ext/gltf/mesh_binding.hpp"
 
 #include <algorithm>
 #include <cmath>

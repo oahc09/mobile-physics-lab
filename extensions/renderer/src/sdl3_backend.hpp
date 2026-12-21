@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mphys_vis/render_backend.hpp"
+#include "mphys_ext/renderer/render_backend.hpp"
 #include <string>
 
 struct SDL_Window;

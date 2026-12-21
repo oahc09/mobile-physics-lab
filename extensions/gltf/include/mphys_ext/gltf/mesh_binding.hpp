@@ -3,7 +3,7 @@
 #include "mphys/broadphase.hpp"
 #include "mphys/math3d.hpp"
 #include "mphys/softbody.hpp"
-#include "mphys_asset/gltf_loader.hpp"
+#include "mphys_ext/gltf/gltf_loader.hpp"
 
 #include <vector>
 
