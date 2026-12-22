@@ -1,7 +1,7 @@
 # Mobile Physics Simulation Theory Verification (C++17)
 
 面向移动端物理仿真的 **零第三方依赖 C++17 完整理论验证、ARM NEON SIMD 向量化、2D/3D 柔体流体与解耦 SDL3 可视化工程**。  
-工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**19 套独立 `ctest` 测试、`physics_verify` 79 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
+工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**20 套独立 `ctest` 测试、`physics_verify` 83 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
 
 ## 全书算法 100% 覆盖对照表
 
@@ -130,7 +130,7 @@ mobile-physics-cpp/
 │   ├── simd_neon.hpp                  # [Ch7-8] SoA + ARM64 NEON 4-wide 批量内核
 │   ├── scheduling.hpp                 # [Ch9] Island Builder、整岛休眠、C++17 JobPool
 │   ├── test_framework.hpp             # 零依赖 PASS/FAIL 断言与格式化工具
-│   └── verify_suites*.hpp             # 全部 14 套理论验证（79 项断言）
+│   └── verify_suites*.hpp             # 全部 15 套理论验证（83 项断言）
 ├── src/                               # 1. 核心静态库 libmphys.a 实现 + physics_verify 入口（100% 零第三方依赖）
 ├── extensions/                        # 2. 可复用扩展库（不含任何具体业务 Demo 场景）
 │   ├── vat/                           #    target mphys_ext_vat（MPHYS_BUILD_EXT_VAT）：移动端 VAT 顶点动画贴图烘焙与 BMP/JSON 导出
@@ -150,7 +150,7 @@ mobile-physics-cpp/
 │   │   └── src/                       #    scene_runner.cpp（自动定位 assets/models/）
 │   ├── physics_gym/                   #    physics_gym 无头 JSON 评估 CLI（零 SDL3/ImGui，含 configs/ 示例配置）
 │   └── showcase/main.cpp              #    physics_vis 展示程序入口（组装 sample scenes + SDL3/ImGui 后端）
-├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，19 套，含 test_sdf_scene、test_curve_vat、test_timestep_budget、test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
+├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，20 套，含 test_ocean_gerstner、test_sdf_scene、test_curve_vat、test_timestep_budget、test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
 ├── assets/models/                     # 5. 纯静态资源：23 个标准 glTF 2.0 .glb（内嵌 256×256 PNG 纹理、UV、法线），不放源码
 ├── tools/generate_glb_assets.py       # 6. 可复现生成全部 23 个标准 .glb 资产的 Python 脚本（纯 Python，无第三方依赖）
 
@@ -346,3 +346,11 @@ cmake --build build-android-arm64 -j
 - 曲线/骨骼链 16-bit UNORM VAT extensions/vat/include/mphys_ext/vat/curve_vat.hpp 与 src/curve_vat.cpp（mphys_ext_vat，无 SDL3/ImGui）：CurveVatBaker 把 Cosserat、弹簧链或任意 N 节点 x F 帧曲线烘焙为局部空间 16-bit hi/lo RGBA8 位置纹理，可选 8-bit 单位切线纹理，支持根骨骼局部坐标 AABB 量化。sampleCurveVat 做帧间线性插值与切线重归一化。exportFiles 写出 PNG（stored deflate）+ RAW + JSON manifest，loadFiles 可回读。
 - 组合式 SDF 场景图 include/mphys/sdf_scene.hpp 与 src/sdf_scene.cpp（libmphys.a，零依赖）：图元 Sphere / Box（可圆角）/ Capsule / Torus / Plane；算子 Union / Subtract / Intersect / SmoothUnion / SmoothSubtract（多项式 smin）；节点平移 + 四元数 + 均匀缩放与世界 AABB；eval 与中心差分单位法线。与现有 Marching Cubes 桥接：rebuildFull 全量采样，updateDirtyRegion(maxCellsPerUpdate) 只重算旧 AABB 与新 AABB 的并集按平滑半径 k 与窄带宽度扩张后的单元，并支持分帧预算；网格存储采用 4 格窄带截断，因此局部更新后的标量场与 Marching Cubes 网格和全量重建一致。extractMesh 调用现有 extractMarchingCubes。
 - 验证：include/mphys/verify_suites_m8.hpp（接入 physics_verify），tests/test_sdf_scene.cpp，tests/test_curve_vat.cpp。
+
+## P2：多层 Gerstner 海浪、浅水叠层尾迹与多探针浮力
+
+- 源码：include/mphys/ocean_gerstner.hpp 与 src/ocean_gerstner.cpp（libmphys.a，零依赖，无 SDL3/ImGui）。
+- GerstnerOceanSim：多组定向波浪（波长、振幅、陡度 Q、方向、初相位，深水色散 omega = sqrt(g k) 或自定义速度）。自动把 sum(Q_i k_i A_i) 限幅到 Qmax（默认 0.95），避免波峰自交。evalSurface 返回位移、轨道速度、解析法线和水平雅可比；evalHeightAtXZ 用 4 步牛顿迭代从世界 (x, z) 反查相位坐标，再给出波面高度。
+- OceanLayeredSurface：宏观 Gerstner 涌浪叠加局部 ShallowWater2D 窗口，边缘用 smoothstep 衰减到 0，窗口外保持纯 Gerstner 波面。injectWake 注入尾迹。
+- BuoyancyBody / BuoyancyWorld：质量、惯量、速度、四元数和局部探针；makeBoxHull 构造盒形船体。每步用 evalHeightAtXZ 采样，按竖直水柱浸没比例施加浮力 rho g V_sub、相对轨道速度的阻力，以及 r x F 力矩；按侵入速度和航速向浅水窗口写入有界尾迹。
+- 验证：include/mphys/verify_suites_m9.hpp（physics_verify）与 tests/test_ocean_gerstner.cpp（ctest）。

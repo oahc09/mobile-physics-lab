@@ -75,3 +75,5 @@ if(TARGET mphys_ext_vat)
     endif()
     add_test(NAME test_curve_vat COMMAND test_curve_vat)
 endif()
+
+add_mphys_test(test_ocean_gerstner test_ocean_gerstner.cpp)

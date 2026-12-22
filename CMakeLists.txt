@@ -71,6 +71,7 @@ add_library(mphys STATIC
     src/timestep_budget.cpp
     src/spring_chain.cpp
     src/sdf_scene.cpp
+    src/ocean_gerstner.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
 
