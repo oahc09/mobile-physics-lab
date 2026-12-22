@@ -11,6 +11,7 @@
 #include "mphys/mpm.hpp"
 #include "mphys/softbody.hpp"
 #include "mphys/cosserat.hpp"
+#include "mphys/timestep_budget.hpp"
 #include "mphys/rigid3d.hpp"
 #include "mphys_ext/gym/soft_raster.hpp"
 
@@ -1719,9 +1720,216 @@ const std::vector<SceneSpec>& sceneRegistry() {
             };
             r.push_back(s);
         }
+        {
+            SceneSpec s;
+            s.id = "vrr_budget_cloth";
+            s.description = "Fixed-timestep accumulator + render interpolation + cloth budget tiers under 40Hz / VRR / frame drops";
+            s.params = {
+                {"profile", "string", "40hz", "presentation cadence profile", {"40hz", "60hz", "vrr_jitter", "frame_drops"}},
+                {"budget_ms", "number", "2.0", "remaining cloth simulation budget (ms)", {}},
+                {"interpolate", "integer", "1", "1 = interpolate previous/current state, 0 = show latest state", {}},
+                {"distance_m", "number", "8.0", "object distance to camera (m)", {}},
+                {"duration_s", "number", "2.0", "simulated duration (s)", {}},
+            };
+            s.metrics = {
+                {"slow_frame_ratio", "fraction of frames whose interval exceeds 1.35x the profile cadence"},
+                {"interp_jitter_rms", "tail RMS of the displayed position second difference"},
+                {"dropped_time_s", "simulation time discarded by the spiral-of-death guard"},
+                {"max_steps_per_frame", "maximum fixed steps executed in one frame"},
+                {"mean_substeps", "mean cloth substeps of executed updates"},
+                {"skin_only_frames", "frames classified SkinOnly"},
+                {"max_stretch_pct", "maximum cloth edge stretch (%)"},
+                {"stable", "finite and step cap respected"},
+            };
+            r.push_back(s);
+        }
         return r;
     }();
     return reg;
+}
+
+
+// ============================ vrr_budget_cloth ============================
+Json runVrrBudgetCloth(const Params& p, bool& passed) {
+    const std::string profile = p.str("profile", "40hz", {"40hz", "60hz", "vrr_jitter", "frame_drops"});
+    const double budgetMs = p.num("budget_ms", 2.0, 0.0, 20.0);
+    const bool interpolate = p.integer("interpolate", 1, 0, 1) == 1;
+    const double distanceM = p.num("distance_m", 8.0, 0.0, 100.0);
+    const double dur = p.num("duration_s", 2.0, 0.1, 30.0);
+
+    mphys::Cloth3DConfig cfg;
+    cfg.rows = 12; cfg.cols = 12;
+    cfg.substeps = 4; cfg.iterations = 4;
+    cfg.enableCapsule = false;
+    cfg.windX = 3.0f; cfg.windZ = 1.0f;
+    mphys::Cloth3DSim cloth(cfg, mphys::Capsule3Df{0.0f, -50.0f, 0.0f, 0.0f, -49.0f, 0.0f, 0.01f});
+
+    auto snap = [&](std::vector<float>& x, std::vector<float>& y, std::vector<float>& z) {
+        const auto& ps = cloth.particles();
+        x.assign(ps.px.begin(), ps.px.begin() + ps.count);
+        y.assign(ps.py.begin(), ps.py.begin() + ps.count);
+        z.assign(ps.pz.begin(), ps.pz.begin() + ps.count);
+    };
+    std::vector<float> prevX, prevY, prevZ, currX, currY, currZ;
+    snap(currX, currY, currZ);
+    prevX = currX; prevY = currY; prevZ = currZ;
+
+    mphys::FixedTimestepConfig scfg;
+    scfg.fixedDt = 1.0f / 60.0f;
+    scfg.maxSubstepsPerFrame = 4;
+    scfg.maxFrameDt = 0.1f;
+    // Slow frame = presented interval well above the profile's nominal cadence.
+    const double nominalMs = (profile == "40hz") ? 25.0 : 1000.0 / 60.0;
+    scfg.slowFrameBudgetMs = static_cast<float>(nominalMs * 1.35);
+    mphys::FixedTimestepScheduler sched(scfg);
+    mphys::PhysicsBudgetController budget;
+
+    auto frameDtFor = [&](int f) -> double {
+        if (profile == "40hz") return 1.0 / 40.0;
+        if (profile == "60hz") return 1.0 / 60.0;
+        if (profile == "vrr_jitter") {
+            const double hz[] = {48.0, 40.0, 55.0, 36.0, 60.0, 44.0, 50.0, 38.0};
+            return 1.0 / hz[f % 8];
+        }
+        // frame_drops: 60 Hz cadence with a 100 ms hitch every 12th frame
+        return (f % 12 == 11) ? 0.100 : 1.0 / 60.0;
+    };
+
+    const int frames = std::max(8, static_cast<int>(std::lround(dur / (1.0 / 60.0))));
+    std::vector<mphys::Vec3> shown;
+    std::vector<int> tierHist(4, 0);
+    int skinFrames = 0;
+    double substepSum = 0.0;
+    int substepSamples = 0;
+    double maxStretch = 0.0;
+    bool finite = true;
+    double simTime = 0.0;
+    double lastCostMs = 0.0;
+    mphys::BudgetTier lastTier = mphys::BudgetTier::Full;
+
+    capBounds(-1.15, 1.15, 0.15, 2.05);
+    capCsvHeader("frame,time_s,frame_dt_ms,steps,alpha,tier,jitter");
+
+    const auto t0 = Clock::now();
+    for (int f = 0; f < frames; ++f) {
+        const double frameDt = frameDtFor(f);
+        simTime += frameDt;
+
+        mphys::BudgetInput in;
+        in.distanceM = static_cast<float>(distanceM);
+        in.remainingBudgetMs = static_cast<float>(budgetMs);
+        in.lastCostMs = static_cast<float>(lastCostMs);
+        in.frameIndex = f;
+        in.baseSubsteps = 4;
+        in.baseIterations = 4;
+        mphys::BudgetDecision dec = budget.evaluate(in);
+        lastTier = dec.tier;
+        tierHist[static_cast<size_t>(dec.tier)] += 1;
+        if (dec.tier == mphys::BudgetTier::SkinOnly) ++skinFrames;
+
+        int steppedThisFrame = 0;
+        const auto ts = Clock::now();
+        auto fr = sched.advance(static_cast<float>(frameDt), [&](float h) {
+            if (!dec.shouldUpdate) return;
+            prevX = currX; prevY = currY; prevZ = currZ;
+            cloth.setSolverBudget(std::max(1, dec.substeps), std::max(1, dec.iterations));
+            cloth.step(h);
+            snap(currX, currY, currZ);
+            ++steppedThisFrame;
+            substepSum += dec.substeps;
+            ++substepSamples;
+        });
+        lastCostMs = msSince(ts);
+
+        const size_t k = currX.size() - 1;
+        mphys::Vec3 pos{currX[k], currY[k], currZ[k]};
+        if (interpolate) {
+            const double a = std::clamp(static_cast<double>(fr.alpha), 0.0, 1.0);
+            pos = {prevX[k] + (currX[k] - prevX[k]) * a,
+                   prevY[k] + (currY[k] - prevY[k]) * a,
+                   prevZ[k] + (currZ[k] - prevZ[k]) * a};
+        }
+        shown.push_back(pos);
+
+        double jitter = 0.0;
+        if (shown.size() >= 3) {
+            const size_t n = shown.size();
+            mphys::Vec3 d = shown[n - 1] - shown[n - 2] * 2.0 + shown[n - 3];
+            jitter = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+        }
+        maxStretch = std::max(maxStretch, cloth.maxEdgeStretch());
+        for (float v : currY) if (!std::isfinite(v)) finite = false;
+
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum(simTime) + "," + fmtNum(frameDt * 1000.0, 3) + "," +
+                  std::to_string(fr.steps) + "," + fmtNum(fr.alpha, 4) + "," + mphys::budgetTierName(dec.tier) + "," +
+                  fmtNum(jitter, 6));
+
+        if (capWantSnap(f + 1)) {
+            Snap sn; sn.frame = f + 1;
+            View3D view;
+            const int rows = cfg.rows, cols = cfg.cols;
+            auto P = [&](int r, int c) {
+                const size_t id = static_cast<size_t>(r * cols + c);
+                double x = currX[id], y = currY[id], z = currZ[id];
+                if (interpolate) {
+                    const double a = std::clamp(static_cast<double>(fr.alpha), 0.0, 1.0);
+                    x = prevX[id] + (currX[id] - prevX[id]) * a;
+                    y = prevY[id] + (currY[id] - prevY[id]) * a;
+                    z = prevZ[id] + (currZ[id] - prevZ[id]) * a;
+                }
+                return view.project(x, y, z);
+            };
+            RGB col = dec.tier == mphys::BudgetTier::Full ? RGB{120, 220, 160}
+                    : dec.tier == mphys::BudgetTier::ReducedSubsteps ? RGB{120, 190, 255}
+                    : dec.tier == mphys::BudgetTier::HalfRate ? RGB{255, 200, 90}
+                    : RGB{200, 140, 200};
+            for (int r = 0; r < rows; ++r) {
+                for (int c = 0; c < cols; ++c) {
+                    auto a = P(r, c);
+                    if (c + 1 < cols) { auto b = P(r, c + 1); sn.prims.push_back(primLine(a.first, a.second, b.first, b.second, col)); }
+                    if (r + 1 < rows) { auto b = P(r + 1, c); sn.prims.push_back(primLine(a.first, a.second, b.first, b.second, col)); }
+                }
+            }
+            sn.lines.push_back(std::string("TIER=") + mphys::budgetTierName(dec.tier) + " STEPS=" + std::to_string(fr.steps) +
+                               " ALPHA=" + fmtNum(fr.alpha, 2));
+            sn.lines.push_back(std::string(interpolate ? "INTERP=ON" : "INTERP=OFF") + " JITTER=" + fmtNum(jitter, 5));
+            capPushSnap(sn);
+        }
+        (void)steppedThisFrame;
+    }
+    const double wall = msSince(t0);
+
+    // Tail second-difference RMS
+    double jitterRms = 0.0;
+    {
+        const size_t begin = shown.size() / 3;
+        double acc = 0.0; int n = 0;
+        for (size_t i = std::max<size_t>(begin, 1); i + 1 < shown.size(); ++i) {
+            mphys::Vec3 d = shown[i + 1] - shown[i] * 2.0 + shown[i - 1];
+            acc += d.x * d.x + d.y * d.y + d.z * d.z;
+            ++n;
+        }
+        jitterRms = n > 0 ? std::sqrt(acc / n) : 0.0;
+    }
+
+    const double stretchPct = maxStretch * 100.0;
+    const bool stable = finite && std::isfinite(jitterRms) && sched.maxStepsInFrame() <= scfg.maxSubstepsPerFrame;
+    passed = stable && stretchPct < 25.0;
+    const double score = stable ? clamp01(1.0 - std::min(1.0, jitterRms / 0.08)) : 0.0;
+
+    Json m = Json::makeObject();
+    m.set("slow_frame_ratio", Json::makeNumber(roundTo(sched.slowFrameRatio(), 1e4)));
+    m.set("interp_jitter_rms", Json::makeNumber(roundTo(jitterRms, 1e6)));
+    m.set("dropped_time_s", Json::makeNumber(roundTo(sched.droppedTimeS(), 1e5)));
+    m.set("max_steps_per_frame", Json::makeNumber(sched.maxStepsInFrame()));
+    m.set("mean_substeps", Json::makeNumber(roundTo(substepSamples > 0 ? substepSum / substepSamples : 0.0, 1e3)));
+    m.set("skin_only_frames", Json::makeNumber(skinFrames));
+    m.set("max_stretch_pct", Json::makeNumber(roundTo(stretchPct, 1e3)));
+    m.set("tier", Json::makeString(mphys::budgetTierName(lastTier)));
+    m.set("stable", Json::makeBool(stable));
+    m.set("wall_ms", Json::makeNumber(roundTo(wall, 1e3)));
+    m.set("score", Json::makeNumber(roundTo(score, 1e4)));
+    return m;
 }
 
 Json listScenesJson() {
@@ -1886,6 +2094,7 @@ Json evaluateConfig(const Json& config, int index, const RunOutputs* outs, Json*
         else if (id == "mpm_2d") { dur = getNum("duration_s", 1.5); dt = getNum("dt", 2.0e-4); }
         else if (id == "softbody_tet") { dur = getNum("duration_s", 2.0); }
         else if (id == "cosserat_rod") { dur = getNum("duration_s", 3.0); }
+        else if (id == "vrr_budget_cloth") { dur = getNum("duration_s", 2.0); }
         else { dur = getNum("duration_s", 4.0); }
         cap.totalFrames = frameCount(dur, dt);
         if (!cap.frames.empty()) {
@@ -1915,6 +2124,7 @@ Json evaluateConfig(const Json& config, int index, const RunOutputs* outs, Json*
         else if (id == "mpm_2d") metrics = runMpm2d(p, passed);
         else if (id == "softbody_tet") metrics = runSoftbodyTet(p, passed);
         else if (id == "cosserat_rod") metrics = runCosserat(p, passed);
+        else if (id == "vrr_budget_cloth") metrics = runVrrBudgetCloth(p, passed);
         else metrics = runStack3D(p, passed);
     } catch (...) {
         gCap = nullptr;

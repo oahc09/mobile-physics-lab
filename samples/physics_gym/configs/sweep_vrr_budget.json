@@ -1,0 +1,6 @@
+[
+  { "scene": "vrr_budget_cloth", "label": "40Hz no interpolation", "params": { "profile": "40hz", "interpolate": 0 } },
+  { "scene": "vrr_budget_cloth", "label": "40Hz interpolation", "params": { "profile": "40hz", "interpolate": 1 }, "frames": [0, 20, 40, 60, 90, 119] },
+  { "scene": "vrr_budget_cloth", "label": "frame drops + 2ms budget", "params": { "profile": "frame_drops", "budget_ms": 2.0, "interpolate": 1 } },
+  { "scene": "vrr_budget_cloth", "label": "VRR jitter", "params": { "profile": "vrr_jitter", "interpolate": 1 } }
+]

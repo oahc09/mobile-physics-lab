@@ -61,20 +61,21 @@ int main() {
     // 2. --list registry
     {
         Json l = listScenesJson();
-        bool ok = l.find("scenes") && l.find("scenes")->items().size() == 12;
+        bool ok = l.find("scenes") && l.find("scenes")->items().size() == 13;
         if (ok) {
             for (const auto& s : l.find("scenes")->items()) {
                 ok = ok && s.find("id") && s.find("parameters") && !s.find("parameters")->items().empty() &&
                      s.find("metrics") && !s.find("metrics")->items().empty();
             }
         }
-        check("gym: --list exposes 12 scenes with parameter schemas and metrics", ok);
+        check("gym: --list exposes 13 scenes with parameter schemas and metrics", ok);
     }
 
     // 3. All 6 scenes roll out with defaults and are deterministic
     {
         const char* scenes[] = {"glider_aero", "grass_field", "vehicle_suspension", "nested_fracture", "cloth_3d", "rigid_stack_2d",
-                                "fluid_sph", "flip_3d", "mpm_2d", "softbody_tet", "cosserat_rod", "rigid_stack_3d"};
+                                "fluid_sph", "flip_3d", "mpm_2d", "softbody_tet", "cosserat_rod", "rigid_stack_3d",
+                                "vrr_budget_cloth"};
         int ran = 0, passedDefaults = 0, deterministic = 0;
         std::string detail;
         for (const char* s : scenes) {
@@ -96,9 +97,9 @@ int main() {
             if (same) ++deterministic;
             detail += std::string(s) + "=" + (a.exitCode == 0 ? "pass" : (a.exitCode == 2 ? "fail" : "err")) + " ";
         }
-        check("gym: all 12 scenes roll out headless", ran == 12, detail);
-        check("gym: default configs of all 12 scenes pass", passedDefaults == 12, detail);
-        check("gym: rollouts are deterministic (metrics identical across runs)", deterministic == 12);
+        check("gym: all 13 scenes roll out headless", ran == 13, detail);
+        check("gym: default configs of all 13 scenes pass", passedDefaults == 13, detail);
+        check("gym: rollouts are deterministic (metrics identical across runs)", deterministic == 13);
     }
 
     // 4. Batch sweep: vehicle 480Hz passes vs 60Hz fails -> exit code 2
@@ -201,7 +202,7 @@ int main() {
             const bool expect = r.report.find("passed")->asBool() && r.report.find("score")->asNumber() < 0.5;
             if (lw->asBool() == expect && (!expect || hasWarningContaining(r.report, "low_score_warning"))) ++consistent;
         }
-        check("gym: low_score_warning / warnings present and consistent on all 12 scenes", consistent == 12 && total == 12,
+        check("gym: low_score_warning / warnings present and consistent on all 13 scenes", consistent == 13 && total == 13,
               std::to_string(consistent) + "/" + std::to_string(total));
     }
 
@@ -236,8 +237,8 @@ int main() {
                 if (first.rfind("frame,time_s", 0) == 0 && rows > 0) ++csvOk;
             }
         }
-        check("gym: --render writes valid PNG contact sheets for all 12 scenes", pngOk == 12, std::to_string(pngOk) + "/" + std::to_string(total));
-        check("gym: --csv writes per-frame trajectories (frame,time_s,...) for all 12 scenes", csvOk == 12, std::to_string(csvOk) + "/" + std::to_string(total));
+        check("gym: --render writes valid PNG contact sheets for all 13 scenes", pngOk == 13, std::to_string(pngOk) + "/" + std::to_string(total));
+        check("gym: --csv writes per-frame trajectories (frame,time_s,...) for all 13 scenes", csvOk == 13, std::to_string(csvOk) + "/" + std::to_string(total));
 
         auto badFrames = evaluateText("{\"scene\":\"mpm_2d\",\"frames\":[-1]}");
         auto badFrames2 = evaluateText("{\"scene\":\"mpm_2d\",\"frames\":\"x\"}");
@@ -251,6 +252,45 @@ int main() {
         check("gym: render_stack3d_frames.json sample renders and writes csv_out", arts && arts->find("contact_sheet") && arts->find("csv"));
         auto sw = evaluateText(readFile(std::string(MPHYS_GYM_CONFIG_DIR) + "/sweep_new_scenes.json"));
         check("gym: sweep_new_scenes.json sample evaluates 11 configs", sw.report.find("results") && sw.report.find("results")->items().size() == 11);
+    }
+
+
+    // 11. vrr_budget_cloth
+    {
+        auto off = evaluateText(R"json({"scene":"vrr_budget_cloth","params":{"profile":"40hz","interpolate":0}})json");
+        auto on  = evaluateText(R"json({"scene":"vrr_budget_cloth","params":{"profile":"40hz","interpolate":1}})json");
+        const double jOff = off.report.find("metrics")->find("interp_jitter_rms")->asNumber();
+        const double jOn  = on.report.find("metrics")->find("interp_jitter_rms")->asNumber();
+        check("gym: vrr_budget_cloth 40Hz interpolation jitter is far below no-interpolation",
+              off.exitCode == 0 && on.exitCode == 0 && jOn < 0.30 * jOff,
+              "noInterp=" + std::to_string(jOff) + " interp=" + std::to_string(jOn));
+
+        RunOutputs ro;
+        ro.renderDir = "gym_test_render";
+        ro.csvDir = "gym_test_csv";
+        auto dr = evaluateText(R"json({"scene":"vrr_budget_cloth","params":{"profile":"frame_drops","budget_ms":2.0}})json", ro);
+        const Json* m = dr.report.find("metrics");
+        const bool capped = m->find("max_steps_per_frame")->asNumber() <= 4 && m->find("dropped_time_s")->asNumber() > 0.0;
+        const Json* arts = dr.report.find("artifacts");
+        bool png = false, csv = false;
+        if (arts && arts->find("contact_sheet")) {
+            std::ifstream f(arts->find("contact_sheet")->asString(), std::ios::binary);
+            char hdr[8] = {};
+            f.read(hdr, 8);
+            const unsigned char sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+            png = f.gcount() == 8 && std::equal(hdr, hdr + 8, reinterpret_cast<const char*>(sig));
+        }
+        if (arts && arts->find("csv")) {
+            std::ifstream f(arts->find("csv")->asString());
+            std::string h; std::getline(f, h);
+            csv = h == "frame,time_s,frame_dt_ms,steps,alpha,tier,jitter";
+        }
+        check("gym: vrr_budget_cloth frame_drops caps steps, drops time, and writes PNG + CSV",
+              dr.exitCode == 0 && capped && png && csv);
+
+        auto sw = evaluateText(readFile(std::string(MPHYS_GYM_CONFIG_DIR) + "/sweep_vrr_budget.json"));
+        check("gym: sweep_vrr_budget.json sample evaluates 4 configs",
+              sw.report.find("results") && sw.report.find("results")->items().size() == 4 && sw.exitCode == 0);
     }
 
     std::cout << "test_physics_gym: " << gPass << " / " << gTotal << " PASSED\n";

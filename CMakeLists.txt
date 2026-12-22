@@ -68,6 +68,7 @@ add_library(mphys STATIC
     src/grass_field.cpp
     src/vehicle_suspension.cpp
     src/fracture.cpp
+    src/timestep_budget.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
 

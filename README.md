@@ -1,7 +1,7 @@
 # Mobile Physics Simulation Theory Verification (C++17)
 
 面向移动端物理仿真的 **零第三方依赖 C++17 完整理论验证、ARM NEON SIMD 向量化、2D/3D 柔体流体与解耦 SDL3 可视化工程**。  
-工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**16 套独立 `ctest` 测试、`physics_verify` 72 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
+工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**17 套独立 `ctest` 测试、`physics_verify` 75 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
 
 ## 全书算法 100% 覆盖对照表
 
@@ -37,7 +37,7 @@
 - `samples/physics_gym/main.cpp`：命令行工具 `physics_gym`，开关 `MPHYS_BUILD_GYM`（默认 ON），Android NDK `arm64-v8a` 亦可交叉编译。
 
 ```bash
-./build/physics_gym --list                                                   # 列出 12 个场景、参数 schema、默认值与指标
+./build/physics_gym --list                                                   # 列出 13 个场景、参数 schema、默认值与指标
 ./build/physics_gym --config samples/physics_gym/configs/single_glider.json   # 单场景评估
 ./build/physics_gym --config samples/physics_gym/configs/sweep_vehicle_substeps.json  # 批量参数扫描
 echo '{"scene":"rigid_stack_2d","params":{"solver":"pgs"}}' | ./build/physics_gym --stdin --compact
@@ -50,7 +50,7 @@ echo '{"scene":"rigid_stack_2d","params":{"solver":"pgs"}}' | ./build/physics_gy
 
 返回码：`0` = 全部 `passed == true`；`2` = 存在 `passed == false`；`1` = 非法 JSON / 未知场景 / 非法参数（stdout 输出 `{"ok": false, "error": ..., "exit_code": 1}`）。
 
-内置 12 个评估场景：
+内置 13 个评估场景：
 
 | 场景 | 可选求解器 | 关键指标 |
 |---|---|---|
@@ -97,6 +97,15 @@ echo '{"scene":"rigid_stack_2d","params":{"solver":"pgs"}}' | ./build/physics_gy
 }
 ```
 
+### 固定步长与预算分级（GPC 2026 #14 P0）
+
+- `include/mphys/timestep_budget.hpp` + `src/timestep_budget.cpp`（`libmphys.a`，零依赖）：
+  - `FixedTimestepScheduler`：固定步长累加器、`maxSubstepsPerFrame` 上限、超出整步的时间计入 `droppedTimeS`、渲染插值权重 `alpha`、步数直方图与慢帧比例。
+  - `blendVec3` / `blend`uat`（最短路径 nlerp）/ `blendPositions` / `blendPositionsSoA`。
+  - `PhysicsBudgetController`：按距离与剩余预算连续降档 `Full -> ReducedSubsteps -> HalfRate -> SkinOnly`，并提供 `scheduleCloth` / `scheduleCosserat`。
+- 验证：`include/mphys/verify_suites_m7.hpp` 与 `tests/test_timestep_budget.cpp`。
+- `physics_gym` 第 13 个场景 `vrr_budget_cloth`，示例 `samples/physics_gym/configs/sweep_vrr_budget.json`，接触表 `docs/vis/gym_contact_vrr_budget.png`。
+
 自动化测试：`tests/test_physics_gym.cpp`（`ctest` 中的 `test_physics_gym`）。
 
 ## 完整目录结构
@@ -121,7 +130,7 @@ mobile-physics-cpp/
 │   ├── simd_neon.hpp                  # [Ch7-8] SoA + ARM64 NEON 4-wide 批量内核
 │   ├── scheduling.hpp                 # [Ch9] Island Builder、整岛休眠、C++17 JobPool
 │   ├── test_framework.hpp             # 零依赖 PASS/FAIL 断言与格式化工具
-│   └── verify_suites*.hpp             # 全部 12 套理论验证（72 项断言）
+│   └── verify_suites*.hpp             # 全部 13 套理论验证（75 项断言）
 ├── src/                               # 1. 核心静态库 libmphys.a 实现 + physics_verify 入口（100% 零第三方依赖）
 ├── extensions/                        # 2. 可复用扩展库（不含任何具体业务 Demo 场景）
 │   ├── vat/                           #    target mphys_ext_vat（MPHYS_BUILD_EXT_VAT）：移动端 VAT 顶点动画贴图烘焙与 BMP/JSON 导出
@@ -141,7 +150,7 @@ mobile-physics-cpp/
 │   │   └── src/                       #    scene_runner.cpp（自动定位 assets/models/）
 │   ├── physics_gym/                   #    physics_gym 无头 JSON 评估 CLI（零 SDL3/ImGui，含 configs/ 示例配置）
 │   └── showcase/main.cpp              #    physics_vis 展示程序入口（组装 sample scenes + SDL3/ImGui 后端）
-├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，16 套，含 test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
+├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，17 套，含 test_timestep_budget、test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
 ├── assets/models/                     # 5. 纯静态资源：23 个标准 glTF 2.0 .glb（内嵌 256×256 PNG 纹理、UV、法线），不放源码
 ├── tools/generate_glb_assets.py       # 6. 可复现生成全部 23 个标准 .glb 资产的 Python 脚本（纯 Python，无第三方依赖）
 

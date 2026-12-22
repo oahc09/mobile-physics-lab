@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mphys/simd_neon.hpp"
+#include <algorithm>
 #include <vector>
 
 namespace mphys {
@@ -50,6 +51,12 @@ public:
     Cloth3DSim(const Cloth3DConfig& cfg, const Capsule3Df& capsule);
 
     void step(float dt);
+
+    // Runtime solver budget (used by PhysicsBudgetController); clamped to >= 1.
+    void setSolverBudget(int substeps, int iterations) {
+        cfg_.substeps = std::max(1, substeps);
+        cfg_.iterations = std::max(1, iterations);
+    }
 
     double maxEdgeStretch() const;
     double maxDropStretch() const;
