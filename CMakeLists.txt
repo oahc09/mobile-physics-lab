@@ -63,6 +63,8 @@ add_library(mphys STATIC
     src/flip3d.cpp
     src/droplet_sph.cpp
     src/waterfall.cpp
+    src/aerodynamics.cpp
+    src/grass_field.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
 

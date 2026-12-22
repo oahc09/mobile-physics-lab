@@ -19,6 +19,7 @@ add_mphys_test(test_broadphase_sched  test_broadphase_sched.cpp)
 add_mphys_test(test_softbody_cosserat test_softbody_cosserat.cpp)
 add_mphys_test(test_fluids_mpm        test_fluids_mpm.cpp)
 add_mphys_test(test_showreel_physics  test_showreel_physics.cpp)
+add_mphys_test(test_aero_grass        test_aero_grass.cpp)
 
 # glTF extension contract
 if(TARGET mphys_ext_gltf)
