@@ -25,6 +25,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 
@@ -1805,6 +1806,7 @@ Json runVrrBudgetCloth(const Params& p, bool& passed) {
     bool finite = true;
     double simTime = 0.0;
     double lastCostMs = 0.0;
+    int skippedSteps = 0;
     mphys::BudgetTier lastTier = mphys::BudgetTier::Full;
 
     capBounds(-1.15, 1.15, 0.15, 2.05);
@@ -1830,9 +1832,17 @@ Json runVrrBudgetCloth(const Params& p, bool& passed) {
         int steppedThisFrame = 0;
         const auto ts = Clock::now();
         auto fr = sched.advance(static_cast<float>(frameDt), [&](float h) {
-            if (!dec.shouldUpdate) return;
-            prevX = currX; prevY = currY; prevZ = currZ;
+            if (!dec.shouldUpdate) {
+                // Skipped (HalfRate) fixed step: remember it for catch-up; SkinOnly stays frozen.
+                if (dec.simulate) skippedSteps = std::min(skippedSteps + 1, 8);
+                return;
+            }
             cloth.setSolverBudget(std::max(1, dec.substeps), std::max(1, dec.iterations));
+            // HalfRate: replay the fixed steps skipped since the previous update so the
+            // cloth keeps real-time speed; prev/curr then spans exactly one fixed step.
+            for (int k = 0; k < skippedSteps; ++k) cloth.step(h);
+            skippedSteps = 0;
+            prevX = currX; prevY = currY; prevZ = currZ;
             cloth.step(h);
             snap(currX, currY, currZ);
             ++steppedThisFrame;

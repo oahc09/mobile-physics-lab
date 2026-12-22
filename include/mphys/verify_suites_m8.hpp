@@ -183,6 +183,36 @@ inline void runCurveSdfSuite(TestSuite& suite) {
         suite.check("SdfScene: maxCellsPerUpdate advances dirty queue with bounded work until converged",
                     done && maxChunk <= 64 && err < 1e-6 && calls > 1, oss.str());
     }
-}
 
+    // Regression: SDF cyclic graph / degenerate grid, spring chain NaN dt
+    {
+        SdfScene cyc;
+        const int a = cyc.addNode(makeSdfSphere({0, 0, 0}, 0.5));
+        const int u = cyc.addNode(makeSdfOp(SdfNodeType::Union, a, a));
+        cyc.node(u).left = u; // cyclic reference
+        cyc.setRoot(u);
+        const double v = cyc.eval({0.2, 0.1, 0.0});
+        cyc.configureGrid(8, 8, 8, {-1, -1, -1}, 0.3);
+        cyc.setTransform(a, {0.1, 0, 0}, Quat::identity(), 1.0); // worldAabb walks the cyclic parents
+        const SdfAabb cb = cyc.worldAabb(u);
+        const bool cycleAabbOk = std::isfinite(cb.mn.x) && std::isfinite(cb.mx.x);
+        SdfScene bad;
+        bad.addNode(makeSdfSphere({0, 0, 0}, 0.5));
+        bad.configureGrid(0, -3, 1, {-1, -1, -1}, 0.0);
+        bad.rebuildFull();
+        const bool gridOk = bad.field().nx >= 2 && bad.field().ny >= 2 && bad.field().nz >= 2 && bad.field().dx > 0.0;
+        SdfScene mir;
+        const int ms = mir.addNode(makeSdfSphere({0, 0, 0}, 0.5));
+        mir.setRoot(ms);
+        mir.setTransform(ms, {0, 0, 0}, Quat::identity(), -2.0);
+        const bool mirrorOk = std::abs(mir.eval({1.0, 0, 0})) < 1e-9 && mir.eval({0, 0, 0}) < 0.0;
+        SpringChainSim ch;
+        ch.step(std::nan(""));
+        ch.step(-0.1);
+        std::ostringstream oss;
+        oss << "cycleAabbOk=" << cycleAabbOk << " cycleEval=" << v << " gridOk=" << gridOk << " mirrorOk=" << mirrorOk << " springFinite=" << ch.isFinite();
+        suite.check("SdfScene/SpringChain regression: cyclic graph, degenerate grid, negative scale, NaN dt",
+                    std::isfinite(v) && cycleAabbOk && gridOk && mirrorOk && ch.isFinite(), oss.str());
+    }
+}
 } // namespace mphys

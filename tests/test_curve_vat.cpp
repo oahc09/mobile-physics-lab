@@ -4,6 +4,7 @@
 #include "mphys_ext/vat/curve_vat.hpp"
 
 #include <cmath>
+#include <limits>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -72,6 +73,34 @@ int main() {
     suite.check("CurveVAT: 16-bit reconstruction error < 1e-3 m, unit tangents, PNG+JSON roundtrip",
                 maxErr < 1e-3 && maxTanErr < 1e-5 && midOk && exported && png && jsonOk && loadedOk && reloadErr < 1e-7,
                 oss.str());
+
+
+    // Regression: NaN / Inf sampling time and truncated tangent raw file
+    {
+        const double nanT = std::numeric_limits<double>::quiet_NaN();
+        auto sn = mphys_ext::sampleCurveVat(clip, nanT, 1);
+        auto si = mphys_ext::sampleCurveVat(clip, std::numeric_limits<double>::infinity(), 1);
+        const bool sampleOk = std::isfinite(sn.position.x) && std::isfinite(si.position.x);
+        {
+            std::ofstream t(prefix + "_tangent.raw", std::ios::binary);
+            t.write("xx", 2);
+        }
+        mphys_ext::CurveVatClip trunc;
+        std::string e2;
+        const bool truncLoaded = mphys_ext::CurveVatBaker::loadFiles(prefix, trunc, &e2);
+        bool truncOk = truncLoaded;
+        if (truncLoaded) {
+            for (int n = 0; n < trunc.nodeCount; ++n) {
+                auto q = mphys_ext::sampleCurveVat(trunc, 0.0, n);
+                truncOk = truncOk && std::isfinite(q.tangent.x);
+            }
+        }
+        std::ostringstream os2;
+        os2 << "nanSampleFinite=" << sampleOk << " truncatedTangentLoaded=" << truncLoaded
+            << " hasTangents=" << trunc.hasTangents << " safe=" << truncOk;
+        suite.check("CurveVAT regression: NaN/Inf time samples finite, truncated tangent raw does not read out of bounds",
+                    sampleOk && truncOk, os2.str());
+    }
 
     std::cout << "curve_vat: " << suite.passedCount() << " / " << suite.totalCount() << " PASSED\n";
     return suite.passedCount() == suite.totalCount() ? 0 : 1;

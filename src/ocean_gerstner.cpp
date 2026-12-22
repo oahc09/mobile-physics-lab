@@ -23,10 +23,20 @@ bool finite3(const Vec3& v) {
 // GerstnerOceanSim
 // ===========================================================================
 GerstnerOceanSim::GerstnerOceanSim(double gravity, double seaLevel, double maxSteepnessSum)
-    : gravity_(gravity), seaLevel_(seaLevel), qMax_(maxSteepnessSum) {}
+    : gravity_((std::isfinite(gravity) && gravity > 0.0) ? gravity : 9.81),
+      seaLevel_(std::isfinite(seaLevel) ? seaLevel : 0.0),
+      qMax_((std::isfinite(maxSteepnessSum) && maxSteepnessSum > 0.0) ? maxSteepnessSum : 0.95) {}
 
 void GerstnerOceanSim::addWave(const GerstnerWave& w) {
     GerstnerWave c = w;
+    // Non-finite user input falls back to the defaults instead of poisoning the surface.
+    if (!std::isfinite(c.wavelength)) c.wavelength = 8.0;
+    if (!std::isfinite(c.amplitude)) c.amplitude = 0.0;
+    if (!std::isfinite(c.steepness)) c.steepness = 0.0;
+    if (!std::isfinite(c.dirX)) c.dirX = 1.0;
+    if (!std::isfinite(c.dirZ)) c.dirZ = 0.0;
+    if (!std::isfinite(c.phase)) c.phase = 0.0;
+    if (!std::isfinite(c.speed)) c.speed = 0.0;
     c.wavelength = std::max(1e-4, c.wavelength);
     c.amplitude = std::max(0.0, c.amplitude);
     c.steepness = std::clamp(c.steepness, 0.0, 1.0);
@@ -38,6 +48,7 @@ void GerstnerOceanSim::addWave(const GerstnerWave& w) {
     }
     waves_.push_back(c);
     normalizeSteepness();
+    rebuildCache();
 }
 
 double GerstnerOceanSim::steepnessSum() const {
@@ -57,7 +68,29 @@ void GerstnerOceanSim::normalizeSteepness() {
     }
 }
 
-GerstnerSample GerstnerOceanSim::evalSurface(double x0, double z0, double t) const {
+void GerstnerOceanSim::rebuildCache() {
+    prepared_.resize(waves_.size());
+    for (size_t i = 0; i < waves_.size(); ++i) {
+        const GerstnerWave& w = waves_[i];
+        PreparedWave& c = prepared_[i];
+        c.k = 2.0 * kOceanPi / w.wavelength;
+        c.omega = w.speed;
+        c.amplitude = w.amplitude;
+        c.qa = w.steepness * w.amplitude;
+        c.dirX = w.dirX;
+        c.dirZ = w.dirZ;
+        c.phase = w.phase;
+        c.kdx = c.k * w.dirX;
+        c.kdz = c.k * w.dirZ;
+        c.qaKdx2 = c.qa * c.kdx * w.dirX;
+        c.qaKdxdz = c.qa * c.kdx * w.dirZ;
+        c.qaKdz2 = c.qa * c.kdz * w.dirZ;
+    }
+}
+
+// Evaluates the surface and, if j != nullptr, the horizontal Jacobian
+// j = {dpx/dx0, dpx/dz0, dpz/dx0, dpz/dz0} in the same pass (one sin/cos per wave).
+GerstnerSample GerstnerOceanSim::evalCached(double x0, double z0, double t, double j[4]) const {
     GerstnerSample out;
     double px = x0, py = seaLevel_, pz = z0;
     double vx = 0.0, vy = 0.0, vz = 0.0;
@@ -65,35 +98,33 @@ GerstnerSample GerstnerOceanSim::evalSurface(double x0, double z0, double t) con
     double dxdx = 1.0, dxdz = 0.0, dzdx = 0.0, dzdz = 1.0;
     double dydx = 0.0, dydz = 0.0;
 
-    for (const auto& w : waves_) {
-        const double k = 2.0 * kOceanPi / w.wavelength;
-        const double theta = k * (w.dirX * x0 + w.dirZ * z0) - w.speed * t + w.phase;
+    for (const auto& w : prepared_) {
+        const double theta = w.kdx * x0 + w.kdz * z0 - w.omega * t + w.phase;
         const double s = std::sin(theta);
         const double c = std::cos(theta);
-        const double QA = w.steepness * w.amplitude;
+        const double QA = w.qa;
 
         px += QA * w.dirX * c;
         pz += QA * w.dirZ * c;
         py += w.amplitude * s;
 
         // d/dt theta = -speed
-        vx += QA * w.dirX * s * w.speed;
-        vz += QA * w.dirZ * s * w.speed;
-        vy += -w.amplitude * c * w.speed;
+        vx += QA * w.dirX * s * w.omega;
+        vz += QA * w.dirZ * s * w.omega;
+        vy += -w.amplitude * c * w.omega;
 
-        const double dx0 = k * w.dirX;
-        const double dz0 = k * w.dirZ;
-        dxdx += -QA * w.dirX * s * dx0;
-        dxdz += -QA * w.dirX * s * dz0;
-        dzdx += -QA * w.dirZ * s * dx0;
-        dzdz += -QA * w.dirZ * s * dz0;
-        dydx += w.amplitude * c * dx0;
-        dydz += w.amplitude * c * dz0;
+        dxdx -= QA * w.dirX * s * w.kdx;
+        dxdz -= QA * w.dirX * s * w.kdz;
+        dzdx -= QA * w.dirZ * s * w.kdx;
+        dzdz -= QA * w.dirZ * s * w.kdz;
+        dydx += w.amplitude * c * w.kdx;
+        dydz += w.amplitude * c * w.kdz;
     }
 
     out.position = {px, py, pz};
     out.velocity = {vx, vy, vz};
     out.jacobian = dxdx * dzdz - dxdz * dzdx;
+    if (j) { j[0] = dxdx; j[1] = dxdz; j[2] = dzdx; j[3] = dzdz; }
 
     // Tangents dP/dx0 and dP/dz0
     const Vec3 tx{dxdx, dydx, dzdx};
@@ -105,34 +136,35 @@ GerstnerSample GerstnerOceanSim::evalSurface(double x0, double z0, double t) con
     return out;
 }
 
+GerstnerSample GerstnerOceanSim::evalSurface(double x0, double z0, double t) const {
+    return evalCached(x0, z0, t, nullptr);
+}
+
 OceanHeightSample GerstnerOceanSim::evalHeightAtXZ(double x, double z, double t, int iterations) const {
     double x0 = x, z0 = z;
     iterations = std::max(1, iterations);
     for (int it = 0; it < iterations; ++it) {
-        const GerstnerSample s = evalSurface(x0, z0, t);
+        double j[4];
+        const GerstnerSample s = evalCached(x0, z0, t, j);
         const double fx = s.position.x - x;
         const double fz = s.position.z - z;
         // Newton step using the horizontal Jacobian d(px, pz) / d(x0, z0).
-        double jxx = 1.0, jxz = 0.0, jzx = 0.0, jzz = 1.0;
-        for (const auto& w : waves_) {
-            const double k = 2.0 * kOceanPi / w.wavelength;
-            const double sn = std::sin(k * (w.dirX * x0 + w.dirZ * z0) - w.speed * t + w.phase);
-            const double QA = w.steepness * w.amplitude;
-            jxx -= QA * w.dirX * sn * k * w.dirX;
-            jxz -= QA * w.dirX * sn * k * w.dirZ;
-            jzx -= QA * w.dirZ * sn * k * w.dirX;
-            jzz -= QA * w.dirZ * sn * k * w.dirZ;
-        }
+        const double jxx = j[0], jxz = j[1], jzx = j[2], jzz = j[3];
         const double det = jxx * jzz - jxz * jzx;
-        if (std::abs(det) > 1e-9) {
-            x0 -= ( jzz * fx - jxz * fz) / det;
-            z0 -= (-jzx * fx + jxx * fz) / det;
+        double sx, sz;
+        if (std::abs(det) > 1e-9 && std::isfinite(det)) {
+            sx = ( jzz * fx - jxz * fz) / det;
+            sz = (-jzx * fx + jxx * fz) / det;
         } else {
-            x0 -= fx;
-            z0 -= fz;
+            sx = fx;
+            sz = fz;
         }
+        // Damped fallback if a Newton step is non-finite or grows without bound.
+        if (!std::isfinite(sx) || !std::isfinite(sz)) { sx = fx; sz = fz; }
+        x0 -= sx;
+        z0 -= sz;
     }
-    const GerstnerSample s = evalSurface(x0, z0, t);
+    const GerstnerSample s = evalCached(x0, z0, t, nullptr);
     OceanHeightSample out;
     out.height = s.position.y;
     out.normal = s.normal;
@@ -213,6 +245,7 @@ void OceanLayeredSurface::injectWake(double worldX, double worldZ, double radius
 }
 
 void OceanLayeredSurface::step(double dt) {
+    if (!std::isfinite(dt) || dt <= 0.0) return;
     time_ += dt;
     // Shallow water CFL: split into stable substeps.
     const double c = std::sqrt(9.81 * std::max(0.05, win_.baseDepth));
@@ -314,7 +347,7 @@ int BuoyancyWorld::addBody(const BuoyancyBody& body) {
 }
 
 void BuoyancyWorld::step(double dt) {
-    if (!surface_ || dt <= 0.0) return;
+    if (!surface_ || !std::isfinite(dt) || dt <= 0.0) return;
     const double t = surface_->time();
     const double rho = cfg_.waterDensity;
     const double g = cfg_.gravity;
@@ -325,8 +358,7 @@ void BuoyancyWorld::step(double dt) {
         double submergedVol = 0.0;
         double totalVol = 0.0;
 
-        struct WakeReq { double x, z, r, impulse; };
-        std::vector<WakeReq> wakes;
+        wakes_.clear(); // reused scratch buffer: no per-body heap allocation in steady state
 
         for (const auto& probe : body.probes) {
             const Vec3 wp = body.worldPoint(probe.localPos);
@@ -338,9 +370,17 @@ void BuoyancyWorld::step(double dt) {
             const Vec3 topLocal{probe.localPos.x, body.halfExtents.y, probe.localPos.z};
             const double yBot = body.worldPoint(bottomLocal).y;
             const double yTop = body.worldPoint(topLocal).y;
-            const double colH = std::max(1e-4, yTop - yBot);
-            (void)halfH;
-            const double frac = std::clamp((surf.height - yBot) / colH, 0.0, 1.0);
+            // Order the column ends in world space so an inverted / rolled hull still
+            // measures submersion from its lowest point upward.
+            const double yLo = std::min(yBot, yTop);
+            const double yHi = std::max(yBot, yTop);
+            double frac;
+            if (yHi - yLo > 1e-4) {
+                frac = std::clamp((surf.height - yLo) / (yHi - yLo), 0.0, 1.0);
+            } else {
+                // Column axis is (near) horizontal: fall back to the probe's own vertical extent.
+                frac = std::clamp((surf.height - (wp.y - halfH)) / (2.0 * halfH), 0.0, 1.0);
+            }
             totalVol += probe.volume;
             submergedVol += probe.volume * frac;
 
@@ -363,12 +403,15 @@ void BuoyancyWorld::step(double dt) {
                 double impulse = cfg_.wakeGain * (0.15 * impact + 0.05 * horiz) * frac;
                 impulse = std::clamp(impulse, -cfg_.maxWakeImpulse, cfg_.maxWakeImpulse);
                 if (std::abs(impulse) > 1e-6) {
-                    wakes.push_back({wp.x, wp.z, std::max(0.15, body.halfExtents.x * 0.35), impulse});
+                    wakes_.push_back({wp.x, wp.z, std::max(0.15, body.halfExtents.x * 0.35), impulse});
                 }
             }
         }
 
         body.lastSubmergedFraction = totalVol > 0.0 ? submergedVol / totalVol : 0.0;
+
+        // Static / invalid mass: apply no dynamics (avoid division by zero -> NaN).
+        if (!std::isfinite(body.mass) || body.mass <= 1e-9) continue;
 
         // Linear integration
         body.linearVelocity = body.linearVelocity + force * (dt / body.mass);
@@ -389,7 +432,7 @@ void BuoyancyWorld::step(double dt) {
         body.angularVelocity = body.angularVelocity + alpha * dt;
         body.orientation = body.orientation.integrateOmega(body.angularVelocity, dt);
 
-        for (const auto& w : wakes) {
+        for (const auto& w : wakes_) {
             surface_->injectWake(w.x, w.z, w.r, w.impulse);
             maxInjectedWake_ = std::max(maxInjectedWake_, std::abs(w.impulse));
         }

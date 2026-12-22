@@ -40,7 +40,7 @@ class GerstnerOceanSim {
 public:
     explicit GerstnerOceanSim(double gravity = 9.81, double seaLevel = 0.0, double maxSteepnessSum = 0.95);
 
-    void clearWaves() { waves_.clear(); }
+    void clearWaves() { waves_.clear(); prepared_.clear(); }
     void addWave(const GerstnerWave& w);
     const std::vector<GerstnerWave>& waves() const { return waves_; }
 
@@ -57,11 +57,30 @@ public:
 
 private:
     void normalizeSteepness();
+    // Rebuild the per-wave precomputed cache (k, omega, Q*A, direction products).
+    void rebuildCache();
+    GerstnerSample evalCached(double x0, double z0, double t, double j[4]) const;
 
     double gravity_;
     double seaLevel_;
     double qMax_;
     std::vector<GerstnerWave> waves_;
+
+    struct PreparedWave {
+        double k = 0.0;
+        double omega = 0.0;
+        double amplitude = 0.0;
+        double qa = 0.0;       // steepness * amplitude
+        double dirX = 1.0;
+        double dirZ = 0.0;
+        double phase = 0.0;
+        double kdx = 0.0;      // k * dirX
+        double kdz = 0.0;      // k * dirZ
+        double qaKdx2 = 0.0;   // Q*A*k*dirX*dirX
+        double qaKdxdz = 0.0;  // Q*A*k*dirX*dirZ
+        double qaKdz2 = 0.0;   // Q*A*k*dirZ*dirZ
+    };
+    std::vector<PreparedWave> prepared_;
 };
 
 // ---------------------------------------------------------------------------
@@ -176,6 +195,9 @@ private:
     BuoyancyConfig cfg_;
     std::vector<BuoyancyBody> bodies_;
     double maxInjectedWake_ = 0.0;
+
+    struct WakeReq { double x, z, r, impulse; };
+    std::vector<WakeReq> wakes_; // scratch reused across step() calls
 };
 
 } // namespace mphys

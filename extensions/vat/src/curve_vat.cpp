@@ -215,7 +215,7 @@ CurveVatClip CurveVatBaker::bake() const {
 }
 
 static mphys::Vec3 decodePos(const CurveVatClip& clip, int node, int frame) {
-    const size_t off = static_cast<size_t>((frame * clip.nodeCount + node) * 4);
+    const size_t off = (static_cast<size_t>(frame) * static_cast<size_t>(clip.nodeCount) + static_cast<size_t>(node)) * 4;
     const mphys::Vec3 span = clip.bboxMax - clip.bboxMin;
     auto ch = [&](size_t c) {
         const uint16_t q = static_cast<uint16_t>((clip.posHiRGBA[off + c] << 8) | clip.posLoRGBA[off + c]);
@@ -225,8 +225,9 @@ static mphys::Vec3 decodePos(const CurveVatClip& clip, int node, int frame) {
 }
 
 static mphys::Vec3 decodeTan(const CurveVatClip& clip, int node, int frame) {
-    if (!clip.hasTangents || clip.tangentRGBA.empty()) return {1, 0, 0};
-    const size_t off = static_cast<size_t>((frame * clip.nodeCount + node) * 4);
+    const size_t expected = static_cast<size_t>(clip.nodeCount) * static_cast<size_t>(clip.frameCount) * 4;
+    if (!clip.hasTangents || clip.tangentRGBA.size() < expected) return {1, 0, 0};
+    const size_t off = (static_cast<size_t>(frame) * static_cast<size_t>(clip.nodeCount) + static_cast<size_t>(node)) * 4;
     mphys::Vec3 t{
         (clip.tangentRGBA[off + 0] / 255.0) * 2.0 - 1.0,
         (clip.tangentRGBA[off + 1] / 255.0) * 2.0 - 1.0,
@@ -239,8 +240,11 @@ CurveVatSample sampleCurveVat(const CurveVatClip& clip, double timeSec, int node
     CurveVatSample s;
     if (!clip.valid()) return s;
     const int node = std::clamp(nodeIdx, 0, clip.nodeCount - 1);
-    const double frameF = std::clamp(timeSec * clip.fps, 0.0, static_cast<double>(clip.frameCount - 1));
-    const int f0 = static_cast<int>(std::floor(frameF));
+    // NaN / +-Inf time (or fps) must not reach the float->int conversion (UB / out-of-bounds).
+    double frameF = timeSec * clip.fps;
+    if (std::isnan(frameF)) frameF = 0.0;
+    frameF = std::clamp(frameF, 0.0, static_cast<double>(clip.frameCount - 1));
+    const int f0 = std::clamp(static_cast<int>(std::floor(frameF)), 0, clip.frameCount - 1);
     const int f1 = std::min(clip.frameCount - 1, f0 + 1);
     const double a = frameF - f0;
     const mphys::Vec3 p0 = decodePos(clip, node, f0);
@@ -309,12 +313,14 @@ bool CurveVatBaker::loadFiles(const std::string& outputPrefix, CurveVatClip& out
         const auto p = text.find("\"" + key + "\"");
         if (p == std::string::npos) return def;
         const auto c = text.find(':', p);
+        if (c == std::string::npos) return def;
         return std::atoi(text.c_str() + c + 1);
     };
     auto readNum = [&](const std::string& key, double def) {
         const auto p = text.find("\"" + key + "\"");
         if (p == std::string::npos) return def;
         const auto c = text.find(':', p);
+        if (c == std::string::npos) return def;
         return std::atof(text.c_str() + c + 1);
     };
     auto readVec = [&](const std::string& key) {
@@ -322,6 +328,7 @@ bool CurveVatBaker::loadFiles(const std::string& outputPrefix, CurveVatClip& out
         const auto p = text.find("\"" + key + "\"");
         if (p == std::string::npos) return v;
         const auto c = text.find('[', p);
+        if (c == std::string::npos) return v;
         std::sscanf(text.c_str() + c + 1, "%lf , %lf , %lf", &v.x, &v.y, &v.z);
         return v;
     };
@@ -331,6 +338,7 @@ bool CurveVatBaker::loadFiles(const std::string& outputPrefix, CurveVatClip& out
     out.fps = readNum("fps", 60.0);
     out.localSpace = text.find("\"localSpace\": true") != std::string::npos;
     out.hasTangents = text.find("\"hasTangents\": true") != std::string::npos;
+    if (!(out.fps > 0.0) || !std::isfinite(out.fps)) out.fps = 60.0;
     out.rootOrigin = readVec("rootOrigin");
     out.bboxMin = readVec("bboxMin");
     out.bboxMax = readVec("bboxMax");
@@ -338,7 +346,13 @@ bool CurveVatBaker::loadFiles(const std::string& outputPrefix, CurveVatClip& out
         if (errorMsg) *errorMsg = "missing raw textures";
         return false;
     }
-    if (out.hasTangents) readRaw(outputPrefix + "_tangent.raw", out.tangentRGBA);
+    if (out.hasTangents) {
+        const size_t expected = static_cast<size_t>(std::max(0, out.nodeCount)) * static_cast<size_t>(std::max(0, out.frameCount)) * 4;
+        if (!readRaw(outputPrefix + "_tangent.raw", out.tangentRGBA) || out.tangentRGBA.size() != expected) {
+            out.hasTangents = false;
+            out.tangentRGBA.clear();
+        }
+    }
     if (!out.valid()) {
         if (errorMsg) *errorMsg = "loaded clip invalid";
         return false;

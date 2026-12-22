@@ -118,12 +118,13 @@ public:
     BudgetDecision scheduleCosserat(CosseratRodSim& rod, const BudgetInput& in, double dt);
 
     const BudgetControllerConfig& config() const { return cfg_; }
-    void reset() { lastTier_ = BudgetTier::Full; hasLast_ = false; }
+    void reset() { lastTier_ = BudgetTier::Full; hasLast_ = false; pendingCatchUp_ = 0; }
 
 private:
     BudgetControllerConfig cfg_;
     BudgetTier lastTier_ = BudgetTier::Full;
     bool hasLast_ = false;
+    int pendingCatchUp_ = 0;  // HalfRate updates skipped since the last executed update
 };
 
 } // namespace mphys

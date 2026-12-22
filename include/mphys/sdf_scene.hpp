@@ -73,6 +73,7 @@ public:
 private:
     double evalNode(int id, const Vec3& p) const;
     Vec3 toLocal(const SdfNode& n, const Vec3& p) const;
+    SdfAabb worldAabbDepth(int id, int depth) const;
     void markDirtyAabb(const SdfAabb& a, const SdfAabb& b, double expand);
     double influenceExpand(int id) const;
 

@@ -2,13 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace mphys {
 
 FixedTimestepScheduler::FixedTimestepScheduler(const FixedTimestepConfig& cfg) : cfg_(cfg) {
-    if (!(cfg_.fixedDt > 0.0f)) cfg_.fixedDt = 1.0f / 60.0f;
+    if (!std::isfinite(cfg_.fixedDt) || !(cfg_.fixedDt > 0.0f)) cfg_.fixedDt = 1.0f / 60.0f;
     if (cfg_.maxSubstepsPerFrame < 1) cfg_.maxSubstepsPerFrame = 1;
-    if (!(cfg_.maxFrameDt > 0.0f)) cfg_.maxFrameDt = 0.1f;
+    if (!std::isfinite(cfg_.maxFrameDt) || !(cfg_.maxFrameDt > 0.0f)) cfg_.maxFrameDt = 0.1f;
     reset();
 }
 
@@ -27,6 +28,7 @@ FixedTimestepFrame FixedTimestepScheduler::advance(float frameDt, const std::fun
                                                   float measuredSimMs) {
     FixedTimestepFrame out;
     if (!std::isfinite(frameDt) || frameDt < 0.0f) frameDt = 0.0f;
+    if (!std::isfinite(measuredSimMs)) measuredSimMs = -1.0f;
     accumulator_ += std::min(frameDt, cfg_.maxFrameDt);
 
     const float eps = cfg_.fixedDt * 1e-4f;
@@ -180,24 +182,55 @@ BudgetDecision PhysicsBudgetController::evaluate(const BudgetInput& in) {
             dec.simulate = false;
             break;
     }
-    dec.shouldUpdate = dec.simulate && (dec.updateStride <= 1 || (in.frameIndex % dec.updateStride) == 0);
+    // Use a non-negative phase so negative frame indices keep the same cadence.
+    const long long phase = std::llabs(static_cast<long long>(in.frameIndex));
+    dec.shouldUpdate = dec.simulate && (dec.updateStride <= 1 || (phase % dec.updateStride) == 0);
     return dec;
 }
 
+namespace {
+// HalfRate catch-up bookkeeping shared by the schedule* wrappers.
+void noteBudgetDecision(const BudgetDecision& dec, int& pending) {
+    if (!dec.simulate) { pending = 0; return; }          // frozen: nothing to catch up later
+    if (!dec.shouldUpdate) { pending = std::min(pending + 1, 8); }
+}
+
+int takeCatchUp(const BudgetDecision& dec, int& pending) {
+    if (!dec.shouldUpdate) return 0;
+    // Replay skipped steps even if the tier has since returned to Full / Reduced,
+    // otherwise the time skipped in HalfRate would be lost on the tier change.
+    const int n = pending;
+    pending = 0;
+    return n;
+}
+} // namespace
+
 BudgetDecision PhysicsBudgetController::scheduleCloth(Cloth3DSim& cloth, const BudgetInput& in, float fixedDt) {
     BudgetDecision dec = evaluate(in);
-    if (dec.shouldUpdate) {
-        cloth.setSolverBudget(dec.substeps, dec.iterations);
-        cloth.step(fixedDt);
+    const bool validDt = std::isfinite(fixedDt) && fixedDt > 0.0f;
+    if (!dec.shouldUpdate || !validDt) {
+        if (validDt) noteBudgetDecision(dec, pendingCatchUp_);
+        return dec;
     }
+    cloth.setSolverBudget(dec.substeps, dec.iterations);
+    // HalfRate: replay the updates skipped since the previous update so simulated
+    // time stays continuous and in sync with real time (no slow-motion LOD).
+    const int catchUp = takeCatchUp(dec, pendingCatchUp_);
+    for (int k = 0; k < catchUp; ++k) cloth.step(fixedDt);
+    cloth.step(fixedDt);
     return dec;
 }
 
 BudgetDecision PhysicsBudgetController::scheduleCosserat(CosseratRodSim& rod, const BudgetInput& in, double dt) {
     BudgetDecision dec = evaluate(in);
-    if (dec.shouldUpdate) {
-        rod.step(dt, dec.substeps, dec.iterations);
+    const bool validDt = std::isfinite(dt) && dt > 0.0;
+    if (!dec.shouldUpdate || !validDt) {
+        if (validDt) noteBudgetDecision(dec, pendingCatchUp_);
+        return dec;
     }
+    const int catchUp = takeCatchUp(dec, pendingCatchUp_);
+    for (int k = 0; k < catchUp; ++k) rod.step(dt, dec.substeps, dec.iterations);
+    rod.step(dt, dec.substeps, dec.iterations);
     return dec;
 }
 

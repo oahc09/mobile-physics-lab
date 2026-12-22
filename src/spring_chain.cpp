@@ -63,6 +63,7 @@ void SpringChainSim::projectConstraints() {
 }
 
 void SpringChainSim::step(double dt, int substeps) {
+    if (!std::isfinite(dt) || dt <= 0.0) return;
     substeps = std::max(1, substeps);
     const double h = dt / substeps;
     const int n = static_cast<int>(pos_.size());
@@ -79,14 +80,15 @@ void SpringChainSim::step(double dt, int substeps) {
             v = v * cfg_.damping;
             pos_[static_cast<size_t>(i)] = pos_[static_cast<size_t>(i)] + v * h;
         }
-        std::vector<Vec3> before = pos_;
+        // Reused scratch buffer (no per-substep heap allocation).
+        before_.assign(pos_.begin(), pos_.end());
         projectConstraints();
         // Feed the constraint correction back into velocity. Without this the
         // unconstrained velocity keeps the stretch and the chain drifts apart.
         if (h > 1e-12) {
             for (int i = 0; i < n; ++i) {
                 if (cfg_.pinRoot && i == 0) continue;
-                vel_[static_cast<size_t>(i)] = (pos_[static_cast<size_t>(i)] - before[static_cast<size_t>(i)]) / h
+                vel_[static_cast<size_t>(i)] = (pos_[static_cast<size_t>(i)] - before_[static_cast<size_t>(i)]) / h
                     + vel_[static_cast<size_t>(i)];
             }
         }

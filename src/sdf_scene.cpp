@@ -19,6 +19,20 @@ Vec3 rotateFwd(const Quat& q, const Vec3& v) {
     return {r.x, r.y, r.z};
 }
 
+constexpr int kMaxSdfDepth = 64; // guards against cyclic operator graphs
+
+// Fast path matches the original scale handling; only degenerate scales take the slow branch.
+inline double safeScaleSigned(double s) {
+    if (s > 1e-12 || s < -1e-12) return s;
+    if (!std::isfinite(s)) return 1.0;
+    return (s < 0.0) ? -1.0 : 1.0;
+}
+inline double safeScaleAbs(double s) {
+    const double a = std::abs(s);
+    if (a > 1e-12) return a;
+    return 1.0; // zero, tiny, or non-finite scale falls back to unit scale
+}
+
 SdfAabb emptyAabb() { return {}; }
 
 void expandPoint(SdfAabb& b, const Vec3& p) {
@@ -82,61 +96,108 @@ int SdfScene::addNode(const SdfNode& node) {
 }
 
 Vec3 SdfScene::toLocal(const SdfNode& n, const Vec3& p) const {
-    const double s = (std::abs(n.scale) > 1e-12) ? n.scale : 1.0;
-    return rotateInv(n.rotation, p - n.translation) / s;
+    // Signed scale keeps mirrored (negative scale) nodes consistent with the |scale| distance factor.
+    return rotateInv(n.rotation, p - n.translation) / safeScaleSigned(n.scale);
 }
 
+// Iterative post-order evaluation with fixed stack buffers: no recursion, so a cyclic
+// operator graph cannot overflow the call stack, and the primitive path pays nothing
+// for a depth argument. Graphs deeper than kMaxSdfDepth evaluate to the far value.
 double SdfScene::evalNode(int id, const Vec3& p) const {
-    if (id < 0 || id >= static_cast<int>(nodes_.size())) return 1e6;
-    const SdfNode& n = nodes_[static_cast<size_t>(id)];
-    const double s = std::max(1e-12, std::abs(n.scale));
-    switch (n.type) {
-        case SdfNodeType::Sphere: {
-            const Vec3 lp = toLocal(n, p);
-            return (lp.len() - n.radius) * s;
+    constexpr int kCap = kMaxSdfDepth + 1;
+    int ids[kCap];
+    unsigned char state[kCap];
+    double leftVal[kCap];
+    int sp = 0;
+    double result = 1e6;
+    ids[0] = id;
+    state[0] = 0;
+    for (;;) {
+        const int cur = ids[sp];
+        if (cur < 0 || cur >= static_cast<int>(nodes_.size())) {
+            result = 1e6;
+        } else {
+            const SdfNode& n = nodes_[static_cast<size_t>(cur)];
+            const bool isOp = n.type == SdfNodeType::Union || n.type == SdfNodeType::Subtract ||
+                              n.type == SdfNodeType::Intersect || n.type == SdfNodeType::SmoothUnion ||
+                              n.type == SdfNodeType::SmoothSubtract;
+            if (isOp) {
+                if (state[sp] == 0) {
+                    if (sp + 1 >= kCap) return 1e6;
+                    state[sp] = 1;
+                    ++sp;
+                    ids[sp] = n.left;
+                    state[sp] = 0;
+                    continue;
+                }
+                if (state[sp] == 1) {
+                    leftVal[sp] = result;
+                    state[sp] = 2;
+                    ++sp;
+                    ids[sp] = n.right;
+                    state[sp] = 0;
+                    continue;
+                }
+                const double a = leftVal[sp];
+                const double b = result;
+                switch (n.type) {
+                    case SdfNodeType::Union: result = std::min(a, b); break;
+                    case SdfNodeType::Subtract: result = std::max(a, -b); break;
+                    case SdfNodeType::Intersect: result = std::max(a, b); break;
+                    case SdfNodeType::SmoothUnion: result = sdfSmoothMin(a, b, n.smoothK); break;
+                    default: result = sdfSmoothMax(a, -b, n.smoothK); break;
+                }
+            } else {
+                const double s = safeScaleAbs(n.scale);
+                switch (n.type) {
+                    case SdfNodeType::Sphere: {
+                        const Vec3 lp = toLocal(n, p);
+                        result = (lp.len() - n.radius) * s;
+                        break;
+                    }
+                    case SdfNodeType::Box: {
+                        const Vec3 lp = toLocal(n, p);
+                        const Vec3 b = n.halfExtents;
+                        const double r = std::max(0.0, n.rounding);
+                        Vec3 q{std::abs(lp.x) - b.x + r, std::abs(lp.y) - b.y + r, std::abs(lp.z) - b.z + r};
+                        Vec3 qpos{std::max(q.x, 0.0), std::max(q.y, 0.0), std::max(q.z, 0.0)};
+                        const double outside = qpos.len();
+                        const double inside = std::min(std::max(q.x, std::max(q.y, q.z)), 0.0);
+                        result = (outside + inside - r) * s;
+                        break;
+                    }
+                    case SdfNodeType::Capsule: {
+                        const Vec3 lp = toLocal(n, p);
+                        const Vec3 ba = n.capsuleB - n.capsuleA;
+                        const Vec3 pa = lp - n.capsuleA;
+                        const double denom = ba.lenSq();
+                        const double t = (denom > 1e-18) ? std::clamp(pa.dot(ba) / denom, 0.0, 1.0) : 0.0;
+                        result = ((pa - ba * t).len() - n.radius) * s;
+                        break;
+                    }
+                    case SdfNodeType::Torus: {
+                        const Vec3 lp = toLocal(n, p);
+                        const double qx = std::sqrt(lp.x * lp.x + lp.z * lp.z) - n.torusMajor;
+                        result = (std::sqrt(qx * qx + lp.y * lp.y) - n.torusMinor) * s;
+                        break;
+                    }
+                    case SdfNodeType::Plane: {
+                        Vec3 nn = n.planeNormal;
+                        const double l = nn.len();
+                        nn = (l > 1e-12) ? nn / l : Vec3{0, 1, 0};
+                        const Vec3 wn = rotateFwd(n.rotation, nn);
+                        result = wn.dot(p - n.translation) - n.planeOffset * s;
+                        break;
+                    }
+                    default:
+                        result = 1e6;
+                        break;
+                }
+            }
         }
-        case SdfNodeType::Box: {
-            const Vec3 lp = toLocal(n, p);
-            const Vec3 b = n.halfExtents;
-            const double r = std::max(0.0, n.rounding);
-            Vec3 q{std::abs(lp.x) - b.x + r, std::abs(lp.y) - b.y + r, std::abs(lp.z) - b.z + r};
-            Vec3 qpos{std::max(q.x, 0.0), std::max(q.y, 0.0), std::max(q.z, 0.0)};
-            const double outside = qpos.len();
-            const double inside = std::min(std::max(q.x, std::max(q.y, q.z)), 0.0);
-            return (outside + inside - r) * s;
-        }
-        case SdfNodeType::Capsule: {
-            const Vec3 lp = toLocal(n, p);
-            const Vec3 ba = n.capsuleB - n.capsuleA;
-            const Vec3 pa = lp - n.capsuleA;
-            const double denom = ba.lenSq();
-            const double t = (denom > 1e-18) ? std::clamp(pa.dot(ba) / denom, 0.0, 1.0) : 0.0;
-            return ((pa - ba * t).len() - n.radius) * s;
-        }
-        case SdfNodeType::Torus: {
-            const Vec3 lp = toLocal(n, p);
-            const double qx = std::sqrt(lp.x * lp.x + lp.z * lp.z) - n.torusMajor;
-            return (std::sqrt(qx * qx + lp.y * lp.y) - n.torusMinor) * s;
-        }
-        case SdfNodeType::Plane: {
-            Vec3 nn = n.planeNormal;
-            const double l = nn.len();
-            nn = (l > 1e-12) ? nn / l : Vec3{0, 1, 0};
-            const Vec3 wn = rotateFwd(n.rotation, nn);
-            return wn.dot(p - n.translation) - n.planeOffset * s;
-        }
-        case SdfNodeType::Union:
-            return std::min(evalNode(n.left, p), evalNode(n.right, p));
-        case SdfNodeType::Subtract:
-            return std::max(evalNode(n.left, p), -evalNode(n.right, p));
-        case SdfNodeType::Intersect:
-            return std::max(evalNode(n.left, p), evalNode(n.right, p));
-        case SdfNodeType::SmoothUnion:
-            return sdfSmoothMin(evalNode(n.left, p), evalNode(n.right, p), n.smoothK);
-        case SdfNodeType::SmoothSubtract:
-            return sdfSmoothMax(evalNode(n.left, p), -evalNode(n.right, p), n.smoothK);
+        if (sp == 0) return result;
+        --sp;
     }
-    return 1e6;
 }
 
 double SdfScene::eval(const Vec3& p) const { return evalNode(root_, p); }
@@ -152,11 +213,13 @@ Vec3 SdfScene::evalNormal(const Vec3& p, double eps) const {
     return n / l;
 }
 
-SdfAabb SdfScene::worldAabb(int id) const {
+SdfAabb SdfScene::worldAabb(int id) const { return worldAabbDepth(id, 0); }
+
+SdfAabb SdfScene::worldAabbDepth(int id, int depth) const {
     SdfAabb out;
-    if (id < 0 || id >= static_cast<int>(nodes_.size())) return out;
+    if (id < 0 || id >= static_cast<int>(nodes_.size()) || depth > kMaxSdfDepth) return out;
     const SdfNode& n = nodes_[static_cast<size_t>(id)];
-    const double s = std::max(1e-12, std::abs(n.scale));
+    const double s = safeScaleAbs(n.scale);
     auto worldOfLocal = [&](const Vec3& lp) {
         return n.translation + rotateFwd(n.rotation, lp * s);
     };
@@ -209,7 +272,7 @@ SdfAabb SdfScene::worldAabb(int id) const {
             return out;
         }
         default: {
-            out = unionAabb(worldAabb(n.left), worldAabb(n.right));
+            out = unionAabb(worldAabbDepth(n.left, depth + 1), worldAabbDepth(n.right, depth + 1));
             if (n.type == SdfNodeType::SmoothUnion || n.type == SdfNodeType::SmoothSubtract) grow(out, n.smoothK);
             return out;
         }
@@ -227,6 +290,9 @@ double SdfScene::influenceExpand(int id) const {
 }
 
 void SdfScene::configureGrid(int nx, int ny, int nz, const Vec3& origin, double dx) {
+    // Marching cubes needs at least 2 samples per axis; reject degenerate spacing.
+    nx = std::max(2, nx); ny = std::max(2, ny); nz = std::max(2, nz);
+    if (!std::isfinite(dx) || dx <= 0.0) dx = 0.1;
     field_ = ScalarField3D(nx, ny, nz, origin, dx);
     pending_.clear();
     pendingHead_ = 0;

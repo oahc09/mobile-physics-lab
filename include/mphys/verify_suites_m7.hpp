@@ -158,6 +158,65 @@ inline void runTimestepBudgetSuite(TestSuite& suite) {
         suite.check("TimestepBudget: cloth/Cosserat budget tiers step Full->Reduced->HalfRate->SkinOnly and stay finite",
                     seq && bseq && finite && skinFrames > 0, oss.str());
     }
-}
 
+    // 4. Regression: HalfRate keeps real-time simulation speed via catch-up; NaN inputs safe
+    {
+        PhysicsBudgetController full;
+        PhysicsBudgetController half;
+        TrackedCloth cf;
+        TrackedCloth ch;
+        const float dt = 1.0f / 60.0f;
+        for (int f = 0; f < 120; ++f) {
+            BudgetInput a; a.distanceM = 2.0f; a.remainingBudgetMs = 2.0f; a.frameIndex = f;
+            full.scheduleCloth(cf.cloth, a, dt);
+            BudgetInput b; b.distanceM = 16.0f; b.remainingBudgetMs = 2.0f; b.frameIndex = f;
+            half.scheduleCloth(ch.cloth, b, dt);
+        }
+        cf.snapshot(cf.currX, cf.currY, cf.currZ);
+        ch.snapshot(ch.currX, ch.currY, ch.currZ);
+        const size_t k = cf.currX.size() - 1;
+        const double dy = std::abs(static_cast<double>(cf.currY[k]) - static_cast<double>(ch.currY[k]));
+        const double dz = std::abs(static_cast<double>(cf.currZ[k]) - static_cast<double>(ch.currZ[k]));
+
+        FixedTimestepScheduler sch;
+        auto r = sch.advance(std::nanf(""), [](float) {}, std::nanf(""));
+        BudgetInput neg; neg.distanceM = 16.0f; neg.frameIndex = -3;
+        PhysicsBudgetController cn;
+        const auto dn = cn.evaluate(neg);
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(5) << "tipDiff(full vs halfRateCatchUp) dy=" << dy << " dz=" << dz
+            << " nanFrameSteps=" << r.steps << " negIndexUpdate=" << dn.shouldUpdate;
+        suite.check("TimestepBudget regression: HalfRate catch-up matches Full-rate tip, NaN frame dt and negative index safe",
+                    dy < 0.35 && dz < 0.35 && cf.finite() && ch.finite() && r.steps == 0 && dn.tier == BudgetTier::HalfRate,
+                    oss.str());
+    }
+
+    // 5. Regression: steps skipped in HalfRate are replayed when the tier returns to Full
+    {
+        PhysicsBudgetController full;
+        PhysicsBudgetController sw;
+        TrackedCloth cf;
+        TrackedCloth cs;
+        const float dt = 1.0f / 60.0f;
+        for (int f = 0; f < 60; ++f) {
+            BudgetInput a; a.distanceM = 2.0f; a.remainingBudgetMs = 2.0f; a.frameIndex = f;
+            full.scheduleCloth(cf.cloth, a, dt);
+            BudgetInput b; b.remainingBudgetMs = 2.0f; b.frameIndex = f;
+            b.distanceM = (f < 40) ? 16.0f : 2.0f; // HalfRate, then back to Full
+            sw.scheduleCloth(cs.cloth, b, dt);
+        }
+        cf.snapshot(cf.currX, cf.currY, cf.currZ);
+        cs.snapshot(cs.currX, cs.currY, cs.currZ);
+        double maxDiff = 0.0;
+        for (size_t i = 0; i < cf.currX.size(); ++i) {
+            maxDiff = std::max(maxDiff, std::abs(static_cast<double>(cf.currX[i]) - cs.currX[i]));
+            maxDiff = std::max(maxDiff, std::abs(static_cast<double>(cf.currY[i]) - cs.currY[i]));
+            maxDiff = std::max(maxDiff, std::abs(static_cast<double>(cf.currZ[i]) - cs.currZ[i]));
+        }
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(6) << "maxVertexDiff(full vs halfRateThenFull)=" << maxDiff;
+        suite.check("TimestepBudget regression: HalfRate skipped steps replayed after returning to Full",
+                    maxDiff < 0.2 && cf.finite() && cs.finite(), oss.str());
+    }
+}
 } // namespace mphys

@@ -174,6 +174,35 @@ inline void runOceanSuite(TestSuite& suite) {
         suite.check("OceanLayeredSurface: body motion excites local wake that vanishes outside the window",
                     maxWake > 1e-5 && boundary == 0.0 && outsideDiff == 0.0, oss.str());
     }
-}
 
+    // 5. Regression: degenerate inputs (zero mass, NaN dt, inverted hull, negative gravity)
+    {
+        GerstnerOceanSim ocean; // calm water: equilibrium submersion is well defined
+        OceanLayeredSurface surf(ocean, OceanWindowConfig{});
+        BuoyancyConfig bc;
+        bc.writeWake = false;
+        BuoyancyWorld world(&surf, bc);
+        BuoyancyBody zero = BuoyancyWorld::makeBoxHull({0.5, 0.25, 0.4}, 0.0);
+        const int iz = world.addBody(zero);
+        BuoyancyBody inv = BuoyancyWorld::makeBoxHull({0.6, 0.3, 0.4}, 500.0, 3, 1, 3);
+        inv.position = {2.0, 0.0, 0.0};
+        inv.orientation = Quat::fromAxisAngle({1, 0, 0}, 3.14159265358979);
+        const int ii = world.addBody(inv);
+        world.step(std::nan(""));
+        world.step(-0.1);
+        const bool nanDtSafe = world.body(iz).isFinite() && std::isfinite(surf.time()) && surf.time() == 0.0;
+        for (int f = 0; f < 1800; ++f) world.step(1.0 / 60.0);
+        const bool zeroSafe = world.body(iz).isFinite();
+        const double invFrac = world.body(ii).lastSubmergedFraction;
+        GerstnerOceanSim negG(-9.81);
+        GerstnerWave w;
+        negG.addWave(w);
+        const bool gravitySafe = std::isfinite(negG.waves()[0].speed) && std::isfinite(negG.evalSurface(0.3, 0.2, 0.1).position.y);
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(4) << "zeroMassFinite=" << zeroSafe << " nanDtSafe=" << nanDtSafe
+            << " invertedFrac=" << invFrac << " negGravitySafe=" << gravitySafe;
+        suite.check("Buoyancy/Gerstner regression: zero mass, NaN/negative dt, inverted hull and negative gravity stay finite",
+                    zeroSafe && nanDtSafe && std::abs(invFrac - 0.5) < 0.05 && gravitySafe, oss.str());
+    }
+}
 } // namespace mphys

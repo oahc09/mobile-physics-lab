@@ -46,6 +46,7 @@ private:
     SpringChainConfig cfg_;
     std::vector<Vec3> pos_;
     std::vector<Vec3> vel_;
+    std::vector<Vec3> before_; // scratch for constraint velocity feedback
 };
 
 } // namespace mphys
