@@ -1,0 +1,5 @@
+{
+  "scene": "mpm_2d",
+  "label": "2D MLS-MPM elastic block drop (auto 6 evenly spaced frames)",
+  "params": { "youngs_modulus": 600, "duration_s": 1.5 }
+}

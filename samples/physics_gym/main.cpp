@@ -9,6 +9,9 @@ namespace {
 void usage() {
     std::cout << "Usage: physics_gym --list\n"
               << "       physics_gym (--config <path.json> | --stdin) [--out <path.json>] [--compact]\n"
+              << "                   [--render <dir>] [--csv <dir>]\n"
+              << "  --render <dir>  write a fixed-camera multi-frame PNG contact sheet per config\n"
+              << "  --csv <dir>     write a per-frame CSV trajectory (frame,time_s,...) per config\n"
               << "Exit codes: 0 = all passed, 2 = some passed==false, 1 = invalid JSON / unknown scene / usage error\n";
 }
 
@@ -39,6 +42,7 @@ int emit(const mphys_gym::Json& j, bool compact, const std::string& outPath, int
 int main(int argc, char** argv) {
     bool list = false, useStdin = false, compact = false;
     std::string configPath, outPath;
+    mphys_gym::RunOutputs outs;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--list") list = true;
@@ -46,6 +50,8 @@ int main(int argc, char** argv) {
         else if (a == "--compact") compact = true;
         else if (a == "--config" && i + 1 < argc) configPath = argv[++i];
         else if (a == "--out" && i + 1 < argc) outPath = argv[++i];
+        else if (a == "--render" && i + 1 < argc) outs.renderDir = argv[++i];
+        else if (a == "--csv" && i + 1 < argc) outs.csvDir = argv[++i];
         else if (a == "--help" || a == "-h") { usage(); return 0; }
         else {
             std::cout << mphys_gym::errorJson("unknown or incomplete argument '" + a + "'").dump(!compact) << "\n";
@@ -71,6 +77,6 @@ int main(int argc, char** argv) {
         ss << std::cin.rdbuf();
         text = ss.str();
     }
-    auto res = mphys_gym::evaluateText(text);
+    auto res = mphys_gym::evaluateText(text, outs);
     return emit(res.report, compact, outPath, res.exitCode);
 }

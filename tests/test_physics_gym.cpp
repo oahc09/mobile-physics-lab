@@ -1,4 +1,6 @@
 #include "mphys_ext/gym/physics_gym.hpp"
+#include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -59,19 +61,20 @@ int main() {
     // 2. --list registry
     {
         Json l = listScenesJson();
-        bool ok = l.find("scenes") && l.find("scenes")->items().size() == 6;
+        bool ok = l.find("scenes") && l.find("scenes")->items().size() == 12;
         if (ok) {
             for (const auto& s : l.find("scenes")->items()) {
                 ok = ok && s.find("id") && s.find("parameters") && !s.find("parameters")->items().empty() &&
                      s.find("metrics") && !s.find("metrics")->items().empty();
             }
         }
-        check("gym: --list exposes 6 scenes with parameter schemas and metrics", ok);
+        check("gym: --list exposes 12 scenes with parameter schemas and metrics", ok);
     }
 
     // 3. All 6 scenes roll out with defaults and are deterministic
     {
-        const char* scenes[] = {"glider_aero", "grass_field", "vehicle_suspension", "nested_fracture", "cloth_3d", "rigid_stack_2d"};
+        const char* scenes[] = {"glider_aero", "grass_field", "vehicle_suspension", "nested_fracture", "cloth_3d", "rigid_stack_2d",
+                                "fluid_sph", "flip_3d", "mpm_2d", "softbody_tet", "cosserat_rod", "rigid_stack_3d"};
         int ran = 0, passedDefaults = 0, deterministic = 0;
         std::string detail;
         for (const char* s : scenes) {
@@ -93,9 +96,9 @@ int main() {
             if (same) ++deterministic;
             detail += std::string(s) + "=" + (a.exitCode == 0 ? "pass" : (a.exitCode == 2 ? "fail" : "err")) + " ";
         }
-        check("gym: all 6 scenes roll out headless", ran == 6, detail);
-        check("gym: default configs of all 6 scenes pass", passedDefaults == 6, detail);
-        check("gym: rollouts are deterministic (metrics identical across runs)", deterministic == 6);
+        check("gym: all 12 scenes roll out headless", ran == 12, detail);
+        check("gym: default configs of all 12 scenes pass", passedDefaults == 12, detail);
+        check("gym: rollouts are deterministic (metrics identical across runs)", deterministic == 12);
     }
 
     // 4. Batch sweep: vehicle 480Hz passes vs 60Hz fails -> exit code 2
@@ -136,6 +139,118 @@ int main() {
             if (r->exitCode == 1 && r->report.find("error") && r->report.find("ok") && !r->report.find("ok")->asBool()) ++n;
         }
         check("gym: invalid JSON / unknown scene / bad params -> exit 1 with JSON error", n == 7, std::to_string(n) + "/7");
+    }
+
+
+    auto hasWarningContaining = [](const Json& rep, const std::string& needle) {
+        const Json* w = rep.find("warnings");
+        if (!w || !w->isArray()) return false;
+        for (const auto& e : w->items()) if (e.isString() && e.asString().find(needle) != std::string::npos) return true;
+        return false;
+    };
+
+    // 6. cloth_3d all-time minimum clearance catches mid-rollout penetration that recovers by the final frame
+    {
+        auto on = evaluateText("{\"scene\":\"cloth_3d\"}");
+        auto off = evaluateText("{\"scene\":\"cloth_3d\",\"params\":{\"enable_capsule\":0,\"duration_s\":1.0}}");
+        const double onMin = metric(on.report, "min_capsule_clearance_m")->asNumber();
+        const double offMin = metric(off.report, "min_capsule_clearance_m")->asNumber();
+        const double offFinal = metric(off.report, "final_capsule_clearance_m")->asNumber();
+        bool ok = onMin >= -1e-4 && offMin < -0.02 && offFinal >= -1e-4 && !off.report.find("passed")->asBool() &&
+                  hasWarningContaining(off.report, "mid-rollout") && metric(off.report, "worst_clearance_frame")->asNumber() > 0;
+        char buf[256];
+        std::snprintf(buf, sizeof(buf), "on min=%.5f; off min=%.5f final=%.5f worst_frame=%.0f passed=%d", onMin, offMin, offFinal,
+                      metric(off.report, "worst_clearance_frame")->asNumber(), off.report.find("passed")->asBool() ? 1 : 0);
+        check("gym: cloth_3d all-time min clearance detects mid-rollout penetration recovered at final frame", ok, buf);
+    }
+
+    // 7. rigid_stack_2d / rigid_stack_3d temporal penetration + tail jitter metrics, low-score warning
+    {
+        auto s2 = evaluateText("{\"scene\":\"rigid_stack_2d\"}");
+        auto s3 = evaluateText("{\"scene\":\"rigid_stack_3d\"}");
+        auto x3 = evaluateText("{\"scene\":\"rigid_stack_3d\",\"params\":{\"solver\":\"xpbd\"}}");
+        bool ok = true;
+        std::string detail;
+        for (auto* r : {&s2, &s3}) {
+            ok = ok && metric(r->report, "max_frame_penetration_m") && metric(r->report, "tail_vel_variance") && metric(r->report, "tail_sign_flips");
+            ok = ok && r->report.find("low_score_warning") && r->report.find("warnings");
+        }
+        const bool s2warn = s2.report.find("low_score_warning")->asBool();
+        ok = ok && s2.report.find("passed")->asBool() && s2.report.find("score")->asNumber() < 0.5 && s2warn &&
+             hasWarningContaining(s2.report, "low_score_warning") && hasWarningContaining(s2.report, "penetration");
+        ok = ok && !x3.report.find("passed")->asBool() && metric(x3.report, "max_tilt_deg")->asNumber() > 20.0;
+        auto pgs3 = evaluateText("{\"scene\":\"rigid_stack_3d\",\"params\":{\"solver\":\"pgs\"}}");
+        ok = ok && pgs3.exitCode == 1;
+        detail = "stack2d score=" + std::to_string(s2.report.find("score")->asNumber()) + " low_score_warning=" + (s2warn ? "true" : "false") +
+                 " pen=" + std::to_string(metric(s2.report, "max_frame_penetration_m")->asNumber()) +
+                 " flips=" + std::to_string(metric(s2.report, "tail_sign_flips")->asNumber()) +
+                 "; stack3d avbd score=" + std::to_string(s3.report.find("score")->asNumber()) +
+                 " xpbd max_tilt=" + std::to_string(metric(x3.report, "max_tilt_deg")->asNumber());
+        check("gym: stack jitter metrics present; passed-but-low-score default rigid_stack_2d raises low_score_warning", ok, detail);
+    }
+
+    // 8. Every result carries low_score_warning / warnings, consistent with passed && score < 0.5
+    {
+        int consistent = 0, total = 0;
+        for (const auto& spec : sceneRegistry()) {
+            auto r = evaluateText("{\"scene\":\"" + spec.id + "\"}");
+            ++total;
+            const Json* lw = r.report.find("low_score_warning");
+            const Json* ws = r.report.find("warnings");
+            if (!lw || !ws || !ws->isArray()) continue;
+            const bool expect = r.report.find("passed")->asBool() && r.report.find("score")->asNumber() < 0.5;
+            if (lw->asBool() == expect && (!expect || hasWarningContaining(r.report, "low_score_warning"))) ++consistent;
+        }
+        check("gym: low_score_warning / warnings present and consistent on all 12 scenes", consistent == 12 && total == 12,
+              std::to_string(consistent) + "/" + std::to_string(total));
+    }
+
+    // 9. --render contact sheets (valid PNG) and --csv trajectories for all 12 scenes
+    {
+        RunOutputs outs;
+        outs.renderDir = "gym_test_render";
+        outs.csvDir = "gym_test_csv";
+        int pngOk = 0, csvOk = 0, total = 0;
+        for (const auto& spec : sceneRegistry()) {
+            ++total;
+            const std::string cfg = "{\"scene\":\"" + spec.id + "\",\"frames\":[0,10,20]}";
+            auto r = evaluateText(cfg, outs);
+            const Json* arts = r.report.find("artifacts");
+            if (!arts) continue;
+            if (const Json* png = arts->find("contact_sheet")) {
+                std::ifstream f(png->asString(), std::ios::binary);
+                unsigned char hdr[25] = {0};
+                f.read(reinterpret_cast<char*>(hdr), 25);
+                const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+                bool good = f.gcount() == 25 && std::equal(hdr, hdr + 8, sig) && hdr[12] == 'I' && hdr[13] == 'H' && hdr[14] == 'D' && hdr[15] == 'R';
+                const int w = (hdr[16] << 24) | (hdr[17] << 16) | (hdr[18] << 8) | hdr[19];
+                const int h = (hdr[20] << 24) | (hdr[21] << 16) | (hdr[22] << 8) | hdr[23];
+                if (good && w > 300 && h > 200 && hdr[24] == 8) ++pngOk;
+            }
+            if (const Json* csv = arts->find("csv")) {
+                std::ifstream f(csv->asString());
+                std::string first, line;
+                int rows = 0;
+                std::getline(f, first);
+                while (std::getline(f, line)) if (!line.empty()) ++rows;
+                if (first.rfind("frame,time_s", 0) == 0 && rows > 0) ++csvOk;
+            }
+        }
+        check("gym: --render writes valid PNG contact sheets for all 12 scenes", pngOk == 12, std::to_string(pngOk) + "/" + std::to_string(total));
+        check("gym: --csv writes per-frame trajectories (frame,time_s,...) for all 12 scenes", csvOk == 12, std::to_string(csvOk) + "/" + std::to_string(total));
+
+        auto badFrames = evaluateText("{\"scene\":\"mpm_2d\",\"frames\":[-1]}");
+        auto badFrames2 = evaluateText("{\"scene\":\"mpm_2d\",\"frames\":\"x\"}");
+        check("gym: invalid 'frames' rejected with exit 1", badFrames.exitCode == 1 && badFrames2.exitCode == 1);
+
+        // explicit frames honoured: frame 0 tile present
+        RunOutputs r2;
+        r2.renderDir = "gym_test_render";
+        auto e = evaluateText(readFile(std::string(MPHYS_GYM_CONFIG_DIR) + "/render_stack3d_frames.json"), r2);
+        const Json* arts = e.report.find("artifacts");
+        check("gym: render_stack3d_frames.json sample renders and writes csv_out", arts && arts->find("contact_sheet") && arts->find("csv"));
+        auto sw = evaluateText(readFile(std::string(MPHYS_GYM_CONFIG_DIR) + "/sweep_new_scenes.json"));
+        check("gym: sweep_new_scenes.json sample evaluates 11 configs", sw.report.find("results") && sw.report.find("results")->items().size() == 11);
     }
 
     std::cout << "test_physics_gym: " << gPass << " / " << gTotal << " PASSED\n";

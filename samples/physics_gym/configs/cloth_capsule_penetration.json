@@ -1,0 +1,4 @@
+[
+  { "scene": "cloth_3d", "label": "capsule collision on", "params": { "enable_capsule": 1 } },
+  { "scene": "cloth_3d", "label": "capsule collision off, 1 s: mid-rollout penetration recovered at final frame", "params": { "enable_capsule": 0, "duration_s": 1.0 } }
+]

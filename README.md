@@ -37,16 +37,47 @@
 - `samples/physics_gym/main.cpp`：命令行工具 `physics_gym`，开关 `MPHYS_BUILD_GYM`（默认 ON），Android NDK `arm64-v8a` 亦可交叉编译。
 
 ```bash
-./build/physics_gym --list                                                   # 列出 6 个场景、参数 schema、默认值与指标
+./build/physics_gym --list                                                   # 列出 12 个场景、参数 schema、默认值与指标
 ./build/physics_gym --config samples/physics_gym/configs/single_glider.json   # 单场景评估
 ./build/physics_gym --config samples/physics_gym/configs/sweep_vehicle_substeps.json  # 批量参数扫描
 echo '{"scene":"rigid_stack_2d","params":{"solver":"pgs"}}' | ./build/physics_gym --stdin --compact
 ./build/physics_gym --config samples/physics_gym/configs/single_glider.json --out /tmp/report.json
+# 多帧接触表 PNG（固定机位软件光栅，零 SDL3/ImGui）+ 逐帧 CSV 轨迹
+./build/physics_gym --config samples/physics_gym/configs/render_stack3d_frames.json --render gym_out/render --csv gym_out/csv
+./build/physics_gym --config samples/physics_gym/configs/render_mpm_contact.json --render gym_out/render
+./build/physics_gym --config samples/physics_gym/configs/sweep_new_scenes.json --compact   # 新场景 + 求解器扫描
 ```
 
 返回码：`0` = 全部 `passed == true`；`2` = 存在 `passed == false`；`1` = 非法 JSON / 未知场景 / 非法参数（stdout 输出 `{"ok": false, "error": ..., "exit_code": 1}`）。
 
-内置 6 个评估场景：`glider_aero`、`grass_field`、`vehicle_suspension`、`nested_fracture`、`cloth_3d`、`rigid_stack_2d`。
+内置 12 个评估场景：
+
+| 场景 | 可选求解器 | 关键指标 |
+|---|---|---|
+| `glider_aero` | — | 平均升阻比、高度、距离 |
+| `grass_field` | — | 尾迹弯曲、恢复弯曲 |
+| `vehicle_suspension` | — | 最大底盘高度、穿透、垂向加速度 |
+| `nested_fracture` | — | 碎片数、体积误差、地面穿透 |
+| `cloth_3d` | `enable_capsule` 0/1 | `min_capsule_clearance_m`（**全时段逐帧最小间隙**）、`final_capsule_clearance_m`、`worst_clearance_frame`、最大拉伸 |
+| `rigid_stack_2d` | pgs / tgs / xpbd / avbd | `max_frame_penetration_m`、`tail_vel_variance`、`tail_sign_flips`、顶部下坠 |
+| `fluid_sph` | pbf / wcsph / dfsph | 密度误差（末值/均值/最大）、最大速度、动能、稳定性 |
+| `flip_3d` | `flip_ratio` | 散度衰减率、投影前后散度、粒子数、最大速度 |
+| `mpm_2d` | — | 质量误差、网格质量误差、最大形变 \|det(F)-1\|、峰值动能 |
+| `softbody_tet` | xpbd / vbd | `min_det_f`、体积守恒误差、质心高度 |
+| `cosserat_rod` | — | 末端位姿、末端下垂、最大拉伸、弯曲角累计 |
+| `rigid_stack_3d` | tgs / xpbd / avbd | `max_frame_penetration_m`、顶部漂移/倾角、末段抖动指标 |
+
+说明：
+- `rigid_stack_3d` 的 `solver: "pgs"` 会返回明确错误（退出码 1）：3D 核心求解器集合只有 TGS / XPBD / AVBD。
+- 每个结果都带 `"low_score_warning"` 与 `"warnings": [...]`。当 `passed == true` 但 `score < 0.5` 时 `low_score_warning = true` 并给出说明；堆叠场景单帧最大穿透 > 0.05 m 时追加穿透告警；`cloth_3d` 中途穿透但末帧恢复时追加提示。
+- `rigid_stack_2d` 默认阈值：全程最大穿透 ≥ 0.12 m 或顶部下坠 ≥ 0.8 m 判失败；默认 AVBD 穿透约 8.9 cm、下坠约 0.51 m，仍 `passed`，但 `score ≈ 0.053`，会触发 `low_score_warning` 与穿透告警。
+- `--render <dir>`：每个配置输出 `<scene>_<index>_contact.png`，多帧拼接接触表，瓦片下标注帧号、实时指标与参数。配置字段 `"frames": [0, 30, 60, 120, 180, 240]` 指定采样帧（0 = 初始状态）；不传时按总帧数均匀采样 6 帧。
+- `--csv <dir>` 或配置字段 `"csv_out": "<path>"`：输出逐帧 CSV 轨迹，首行为 `frame,time_s,...`。
+- 渲染由 `extensions/gym/src/soft_raster.cpp` 实现：纯 C++17 离屏光栅、5×7 位图字体、stored-deflate PNG 编码（CRC32/Adler32），无任何第三方依赖。
+
+接触表实测：
+- `docs/vis/gym_contact_stack3d.png`：`rigid_stack_3d` XPBD，帧 0/30/60/120/180/240，可见 60 帧后逐渐倾斜并在 240 帧倒塌。
+- `docs/vis/gym_contact_fluid_mpm.png`：`mpm_2d` 弹性块下落、触地压缩与回弹。
 
 批量扫描输出样例（`sweep_vehicle_substeps.json`，退出码 2）：
 
@@ -94,7 +125,7 @@ mobile-physics-cpp/
 ├── src/                               # 1. 核心静态库 libmphys.a 实现 + physics_verify 入口（100% 零第三方依赖）
 ├── extensions/                        # 2. 可复用扩展库（不含任何具体业务 Demo 场景）
 │   ├── vat/                           #    target mphys_ext_vat（MPHYS_BUILD_EXT_VAT）：移动端 VAT 顶点动画贴图烘焙与 BMP/JSON 导出
-│   ├── gym/                           #    target mphys_ext_gym（MPHYS_BUILD_GYM）：零依赖 json_lite + Sim-in-the-Loop 无头评估引擎
+│   ├── gym/                           #    target mphys_ext_gym（MPHYS_BUILD_GYM）：零依赖 json_lite + 软件光栅/PNG 接触表 + Sim-in-the-Loop 无头评估引擎（12 场景）
 │   ├── gltf/                          #    target mphys_ext_gltf（别名 mphys::ext_gltf）：.glb/.gltf + PNG 纹理导入、平滑法线重算、四面体笼重心坐标绑定
 │   │   ├── CMakeLists.txt             #    仅此处私有 SYSTEM 包含 third_party/cgltf.h 与 stb_image.h
 │   │   ├── include/mphys_ext/gltf/    #    gltf_loader.hpp / mesh_binding.hpp

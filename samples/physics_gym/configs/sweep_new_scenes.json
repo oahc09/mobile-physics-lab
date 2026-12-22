@@ -1,0 +1,13 @@
+[
+  { "scene": "fluid_sph", "label": "SPH PBF", "params": { "solver": "pbf" } },
+  { "scene": "fluid_sph", "label": "SPH WCSPH", "params": { "solver": "wcsph" } },
+  { "scene": "fluid_sph", "label": "SPH DFSPH", "params": { "solver": "dfsph" } },
+  { "scene": "flip_3d", "label": "3D MAC FLIP", "params": { "flip_ratio": 0.92 } },
+  { "scene": "mpm_2d", "label": "2D MLS-MPM", "params": { "youngs_modulus": 600 } },
+  { "scene": "softbody_tet", "label": "tet soft body XPBD", "params": { "solver": "xpbd" } },
+  { "scene": "softbody_tet", "label": "tet soft body VBD", "params": { "solver": "vbd" } },
+  { "scene": "cosserat_rod", "label": "Cosserat cantilever", "params": { "segments": 12 } },
+  { "scene": "rigid_stack_3d", "label": "3D stack AVBD", "params": { "solver": "avbd" }, "frames": [0, 30, 60, 120, 180, 240] },
+  { "scene": "rigid_stack_3d", "label": "3D stack TGS", "params": { "solver": "tgs" }, "frames": [0, 30, 60, 120, 180, 240] },
+  { "scene": "rigid_stack_3d", "label": "3D stack XPBD", "params": { "solver": "xpbd" }, "frames": [0, 30, 60, 120, 180, 240] }
+]

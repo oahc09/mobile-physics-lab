@@ -1,0 +1,7 @@
+{
+  "scene": "rigid_stack_3d",
+  "label": "3D stack XPBD: tilt / collapse between frames 60 and 240",
+  "params": { "solver": "xpbd", "layers": 5, "mass_ratio": 50, "duration_s": 4.0 },
+  "frames": [0, 30, 60, 120, 180, 240],
+  "csv_out": "gym_out/stack3d_xpbd.csv"
+}

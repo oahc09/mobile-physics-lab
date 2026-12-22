@@ -39,10 +39,18 @@ struct GymRunResult {
     int exitCode = 0;   // 0 = all passed, 2 = some passed==false, 1 = invalid input
 };
 
+// Optional output directories for contact sheets (--render) and per-frame CSV (--csv).
+struct RunOutputs {
+    std::string renderDir;
+    std::string csvDir;
+};
+
 // Evaluate a parsed document (single object or array of objects).
 GymRunResult evaluateDocument(const Json& doc);
+GymRunResult evaluateDocument(const Json& doc, const RunOutputs& outs);
 // Parse + evaluate JSON text.
 GymRunResult evaluateText(const std::string& text);
+GymRunResult evaluateText(const std::string& text, const RunOutputs& outs);
 // Standard JSON error object {"ok":false,"error":...,"exit_code":1}
 Json errorJson(const std::string& message);
 

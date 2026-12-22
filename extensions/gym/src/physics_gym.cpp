@@ -6,8 +6,22 @@
 #include "mphys/grass_field.hpp"
 #include "mphys/solvers.hpp"
 #include "mphys/vehicle_suspension.hpp"
+#include "mphys/fluid.hpp"
+#include "mphys/flip3d.hpp"
+#include "mphys/mpm.hpp"
+#include "mphys/softbody.hpp"
+#include "mphys/cosserat.hpp"
+#include "mphys/rigid3d.hpp"
+#include "mphys_ext/gym/soft_raster.hpp"
+
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -16,6 +30,109 @@
 namespace mphys_gym {
 
 namespace {
+
+
+// ======================= capture / rendering / CSV =======================
+struct Prim {
+    int kind = 0; // 0 line, 1 filled circle, 2 filled polygon, 3 circle outline
+    std::vector<std::pair<double, double>> pts;
+    RGB color{255, 255, 255};
+    double radius = 2.0; // pixels for circles
+};
+
+struct Snap {
+    int frame = 0;
+    std::vector<Prim> prims;
+    std::vector<std::string> lines;
+};
+
+struct CaptureCtx {
+    bool render = false;
+    bool csv = false;
+    std::vector<int> frames;      // requested sample frames (empty = auto 6)
+    std::vector<int> selected;    // resolved
+    int totalFrames = 0;
+    std::vector<Snap> snaps;
+    std::vector<std::string> csvRows;
+    std::string csvHeader;
+    bool csvDirIsFile = false;
+    double xmin = 0, xmax = 1, ymin = 0, ymax = 1;
+    std::string scene;
+    std::string paramText;
+};
+
+thread_local CaptureCtx* gCap = nullptr;
+
+
+bool capWantSnap(int frame) {
+    if (!gCap || !gCap->render) return false;
+    return std::find(gCap->selected.begin(), gCap->selected.end(), frame) != gCap->selected.end();
+}
+
+void capBounds(double xmin, double xmax, double ymin, double ymax) {
+    if (!gCap) return;
+    gCap->xmin = xmin; gCap->xmax = xmax; gCap->ymin = ymin; gCap->ymax = ymax;
+}
+
+void capCsvHeader(const std::string& h) { if (gCap && gCap->csv) gCap->csvHeader = h; }
+void capCsvRow(const std::string& row) { if (gCap && gCap->csv) gCap->csvRows.push_back(row); }
+
+std::string fmtNum(double v, int prec = 4) {
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "%.*f", prec, std::isfinite(v) ? v : 0.0);
+    return buf;
+}
+
+Prim primLine(double x0, double y0, double x1, double y1, RGB c) {
+    Prim p; p.kind = 0; p.pts = {{x0, y0}, {x1, y1}}; p.color = c; return p;
+}
+Prim primCircle(double x, double y, double rpx, RGB c, bool outline = false) {
+    Prim p; p.kind = outline ? 3 : 1; p.pts = {{x, y}}; p.radius = rpx; p.color = c; return p;
+}
+Prim primPoly(std::vector<std::pair<double, double>> pts, RGB c) {
+    Prim p; p.kind = 2; p.pts = std::move(pts); p.color = c; return p;
+}
+
+// Oriented box corners (2D), angle th.
+std::vector<std::pair<double, double>> boxCorners2D(double cx, double cy, double hx, double hy, double th) {
+    const double c = std::cos(th), s = std::sin(th);
+    std::vector<std::pair<double, double>> out;
+    const double lx[4] = {-hx, hx, hx, -hx};
+    const double ly[4] = {-hy, -hy, hy, hy};
+    for (int i = 0; i < 4; ++i) out.push_back({cx + c * lx[i] - s * ly[i], cy + s * lx[i] + c * ly[i]});
+    return out;
+}
+
+void capPushSnap(Snap sn) { if (gCap) gCap->snaps.push_back(std::move(sn)); }
+
+// Simple orthographic projection for 3D views (fixed camera).
+struct View3D {
+    double yaw = 0.6, pitch = 0.35;
+    std::pair<double, double> project(double x, double y, double z) const {
+        const double cy = std::cos(yaw), sy = std::sin(yaw);
+        const double cp = std::cos(pitch), sp = std::sin(pitch);
+        const double xr = cy * x + sy * z;
+        const double zr = -sy * x + cy * z;
+        const double yr = cp * y - sp * zr;
+        return {xr, yr};
+    }
+};
+
+void makeDir(const std::string& dir) {
+    std::string cur;
+    for (size_t i = 0; i <= dir.size(); ++i) {
+        if (i == dir.size() || dir[i] == '/') {
+            if (!cur.empty() && cur != "/") ::mkdir(cur.c_str(), 0755);
+        }
+        if (i < dir.size()) cur.push_back(dir[i]);
+    }
+}
+
+std::string safeName(const std::string& s) {
+    std::string o;
+    for (char c : s) o.push_back((std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-') ? c : '_');
+    return o;
+}
 
 using Clock = std::chrono::steady_clock;
 double msSince(Clock::time_point t0) {
@@ -110,9 +227,45 @@ Json runGlider(const Params& p, bool& passed) {
     double maxAlt = g.position().y;
     double maxPitch = std::abs(g.pitchAngleRad());
     bool finite = true;
+    capBounds(-2.0, 26.0, -1.0, 22.0);
+    capCsvHeader("frame,time_s,x_m,y_m,z_m,speed,pitch_rad,lift_to_drag");
+    { const int f = -1; /* frame 0 = initial state */
+    const auto& pos = g.position();
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(-2.0, 0.0, 26.0, 0.0, {120, 130, 150}));
+                const auto& tr = g.trail();
+                for (size_t i = 1; i < tr.size(); ++i) sn.prims.push_back(primLine(tr[i - 1].x, tr[i - 1].y, tr[i].x, tr[i].y, {90, 120, 170}));
+                const double pa = g.pitchAngleRad();
+                const double hx = std::cos(pa) * 1.2, hy = std::sin(pa) * 1.2;
+                sn.prims.push_back(primLine(pos.x - hx, pos.y - hy, pos.x + hx, pos.y + hy, {250, 210, 90}));
+                sn.prims.push_back(primLine(pos.x - hy * 0.35, pos.y + hx * 0.35, pos.x + hy * 0.35, pos.y - hx * 0.35, {250, 210, 90}));
+                sn.lines.push_back("Y=" + fmtNum(pos.y, 2) + " L/D=" + fmtNum(g.glideRatio(), 2));
+                capPushSnap(sn);
+            }
+        }
+}
     for (int f = 0; f < frames; ++f) {
         g.step(dt);
         const auto& pos = g.position();
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum((f + 1) * dt) + "," + fmtNum(pos.x) + "," + fmtNum(pos.y) + "," + fmtNum(pos.z) + "," + fmtNum(g.velocity().len()) + "," + fmtNum(g.pitchAngleRad(), 5) + "," + fmtNum(g.glideRatio(), 3));
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(-2.0, 0.0, 26.0, 0.0, {120, 130, 150}));
+                const auto& tr = g.trail();
+                for (size_t i = 1; i < tr.size(); ++i) sn.prims.push_back(primLine(tr[i - 1].x, tr[i - 1].y, tr[i].x, tr[i].y, {90, 120, 170}));
+                const double pa = g.pitchAngleRad();
+                const double hx = std::cos(pa) * 1.2, hy = std::sin(pa) * 1.2;
+                sn.prims.push_back(primLine(pos.x - hx, pos.y - hy, pos.x + hx, pos.y + hy, {250, 210, 90}));
+                sn.prims.push_back(primLine(pos.x - hy * 0.35, pos.y + hx * 0.35, pos.x + hy * 0.35, pos.y - hx * 0.35, {250, 210, 90}));
+                sn.lines.push_back("Y=" + fmtNum(pos.y, 2) + " L/D=" + fmtNum(g.glideRatio(), 2));
+                capPushSnap(sn);
+            }
+        }
         if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) ||
             !std::isfinite(g.pitchAngleRad()) || !std::isfinite(g.velocity().len())) { finite = false; break; }
         maxAlt = std::max(maxAlt, pos.y);
@@ -156,13 +309,53 @@ Json runGrass(const Params& p, bool& passed) {
 
     const auto t0 = Clock::now();
     const int frames = frameCount(dur, dt);
+    capBounds(-3.0, 3.0, -0.3, 3.3);
+    capCsvHeader("frame,time_s,collider_x_m,max_bend_rad,spring_energy");
     double peakEnergy = 0.0;
     bool finite = true;
+    { const int f = -1; /* frame 0 = initial state */
+    const double cx = -1.5;
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(-3.0, 0.0, 3.0, 0.0, {120, 130, 150}));
+                for (int iz = 0; iz < grass.nz(); ++iz)
+                    for (int ix = 0; ix < grass.nx(); ++ix) {
+                        const mphys::Vec3 b0 = grass.bladeBasePos(ix, iz), b1 = grass.bladeTipPos(ix, iz);
+                        const double bend = std::clamp(grass.bladeBendMag(ix, iz) / std::max(1e-6, cfg.maxBendRad), 0.0, 1.0);
+                        RGB c{static_cast<uint8_t>(60 + 180 * bend), static_cast<uint8_t>(190 - 60 * bend), 80};
+                        sn.prims.push_back(primLine(b0.x, b0.y, b1.x, b1.y, c));
+                    }
+                sn.prims.push_back(primCircle(cx, radius, 22.0, {230, 90, 90}, true));
+                sn.lines.push_back("MAX_BEND=" + fmtNum(grass.maxBend(), 3));
+                capPushSnap(sn);
+            }
+        }
+}
     for (int f = 0; f < frames; ++f) {
         const double cx = -1.5 + 1.5 * (frames > 1 ? static_cast<double>(f) / (frames - 1) : 1.0);
         grass.step(dt, {{cx, 0.0, 3.0, 0.0, radius, 68.0}});
         peakEnergy = std::max(peakEnergy, grass.totalSpringEnergy());
         if (!std::isfinite(grass.maxBend())) { finite = false; break; }
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum((f + 1) * dt) + "," + fmtNum(cx) + "," + fmtNum(grass.maxBend(), 5) + "," + fmtNum(grass.totalSpringEnergy(), 5));
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(-3.0, 0.0, 3.0, 0.0, {120, 130, 150}));
+                for (int iz = 0; iz < grass.nz(); ++iz)
+                    for (int ix = 0; ix < grass.nx(); ++ix) {
+                        const mphys::Vec3 b0 = grass.bladeBasePos(ix, iz), b1 = grass.bladeTipPos(ix, iz);
+                        const double bend = std::clamp(grass.bladeBendMag(ix, iz) / std::max(1e-6, cfg.maxBendRad), 0.0, 1.0);
+                        RGB c{static_cast<uint8_t>(60 + 180 * bend), static_cast<uint8_t>(190 - 60 * bend), 80};
+                        sn.prims.push_back(primLine(b0.x, b0.y, b1.x, b1.y, c));
+                    }
+                sn.prims.push_back(primCircle(cx, radius, 22.0, {230, 90, 90}, true));
+                sn.lines.push_back("MAX_BEND=" + fmtNum(grass.maxBend(), 3));
+                capPushSnap(sn);
+            }
+        }
     }
     const double wakeIn = grass.meanBendInDisk(0.0, 0.0, radius * 0.95);
     const double outside = grass.meanBendOutsideDisk(0.0, 0.0, radius * 2.0);
@@ -217,15 +410,65 @@ Json runVehicle(const Params& p, bool& passed) {
 
     const auto t0 = Clock::now();
     const int frames = frameCount(dur, dt);
+    capBounds(-4.0, 4.0, -0.6, 2.6); // expanded after the rollout to cover the whole path (fixed camera)
+    capCsvHeader("frame,time_s,x_m,chassis_y_m,vy,roll_rad");
     double maxY = v.position().y;
     double peakRoll = 0.0;
     bool finite = true;
+    { const int f = -1; /* frame 0 = initial state */
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                const double x0 = v.position().x;
+                sn.prims.push_back(primLine(x0 - 4.0, 0.0, x0 + 4.0, 0.0, {120, 130, 150}));
+                const auto& R = v.orientation();
+                const double ch[4][2] = {{-1.3, -0.25}, {1.3, -0.25}, {1.3, 0.35}, {-1.3, 0.35}};
+                std::vector<std::pair<double, double>> poly;
+                for (auto& c : ch) {
+                    const mphys::Vec3 w = v.position() + R.rotate({c[0], c[1], 0.0});
+                    poly.push_back({w.x, w.y});
+                }
+                sn.prims.push_back(primPoly(poly, {90, 150, 230}));
+                for (const auto& wh : v.wheels()) {
+                    sn.prims.push_back(primCircle(wh.wheelCenterWorld.x, wh.wheelCenterWorld.y, 12.0, {40, 44, 54}));
+                    sn.prims.push_back(primLine(wh.mountWorld.x, wh.mountWorld.y, wh.wheelCenterWorld.x, wh.wheelCenterWorld.y, {220, 220, 120}));
+                }
+                sn.lines.push_back("Y=" + fmtNum(v.position().y, 3) + " ROLL=" + fmtNum(v.rollAngleRad(), 3));
+                capPushSnap(sn);
+            }
+        }
+}
     for (int f = 0; f < frames; ++f) {
         v.step(dt);
         if (!v.isFinite()) { finite = false; break; }
         maxY = std::max(maxY, v.position().y);
         peakRoll = std::max(peakRoll, std::abs(v.rollAngleRad()));
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum((f + 1) * dt) + "," + fmtNum(v.position().x) + "," + fmtNum(v.position().y) + "," + fmtNum(v.velocity().y, 5) + "," + fmtNum(v.rollAngleRad(), 5));
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                const double x0 = v.position().x;
+                sn.prims.push_back(primLine(x0 - 4.0, 0.0, x0 + 4.0, 0.0, {120, 130, 150}));
+                const auto& R = v.orientation();
+                const double ch[4][2] = {{-1.3, -0.25}, {1.3, -0.25}, {1.3, 0.35}, {-1.3, 0.35}};
+                std::vector<std::pair<double, double>> poly;
+                for (auto& c : ch) {
+                    const mphys::Vec3 w = v.position() + R.rotate({c[0], c[1], 0.0});
+                    poly.push_back({w.x, w.y});
+                }
+                sn.prims.push_back(primPoly(poly, {90, 150, 230}));
+                for (const auto& wh : v.wheels()) {
+                    sn.prims.push_back(primCircle(wh.wheelCenterWorld.x, wh.wheelCenterWorld.y, 12.0, {40, 44, 54}));
+                    sn.prims.push_back(primLine(wh.mountWorld.x, wh.mountWorld.y, wh.wheelCenterWorld.x, wh.wheelCenterWorld.y, {220, 220, 120}));
+                }
+                sn.lines.push_back("Y=" + fmtNum(v.position().y, 3) + " ROLL=" + fmtNum(v.rollAngleRad(), 3));
+                capPushSnap(sn);
+            }
+        }
     }
+    capBounds(std::min(-4.0, v.position().x - 4.0), std::max(4.0, v.position().x + 4.0), -0.6, 2.6);
     const double wall = msSince(t0);
     const double pen = v.maxChassisPenetration();
     const bool stable = finite && pen < 0.05 && maxY < 2.5;
@@ -261,7 +504,80 @@ Json runFracture(const Params& p, bool& passed) {
 
     const auto t0 = Clock::now();
     const int frames = frameCount(dur, dt);
-    for (int f = 0; f < frames; ++f) w.step(dt);
+    capBounds(-3.5, 3.5, -0.3, 4.0);
+    capCsvHeader("frame,time_s,active_bodies,leaf_shards,projectile_x_m,projectile_y_m");
+    { const int f = -1; /* frame 0 = initial state */
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(-3.5, 0.0, 3.5, 0.0, {120, 130, 150}));
+                View3D view; view.yaw = 0.5; view.pitch = 0.25;
+                for (const auto& bd : w.bodies()) {
+                    if (!bd.active) continue;
+                    for (size_t si = 0; si < bd.shardIndices.size(); ++si) {
+                        const int sid = bd.shardIndices[si];
+                        if (sid < 0 || sid >= static_cast<int>(w.shards().size())) continue;
+                        const auto& sh = w.shards()[static_cast<size_t>(sid)];
+                        const mphys::Vec3 off = si < bd.shardLocalOffsets.size() ? bd.shardLocalOffsets[si] : mphys::Vec3{0, 0, 0};
+                        for (const auto& tri : sh.triangles) {
+                            std::pair<double, double> q[3];
+                            const mphys::Vec3 vs[3] = {tri.v0, tri.v1, tri.v2};
+                            for (int k = 0; k < 3; ++k) {
+                                const mphys::Vec3 wp = bd.pos + bd.rot.rotate(off + vs[k]);
+                                q[k] = view.project(wp.x, wp.y, wp.z);
+                            }
+                            RGB c = bd.level == 2 ? RGB{240, 170, 90} : (bd.level == 1 ? RGB{200, 130, 200} : RGB{150, 160, 220});
+                            for (int k = 0; k < 3; ++k) sn.prims.push_back(primLine(q[k].first, q[k].second, q[(k + 1) % 3].first, q[(k + 1) % 3].second, c));
+                        }
+                    }
+                }
+                if (w.projectile().active) {
+                    auto q = view.project(w.projectile().pos.x, w.projectile().pos.y, w.projectile().pos.z);
+                    sn.prims.push_back(primCircle(q.first, q.second, 8.0, {240, 240, 240}));
+                }
+                sn.lines.push_back("ACTIVE=" + std::to_string(w.activeBodyCount()) + " LEAVES=" + std::to_string(w.activeLeafCount()));
+                capPushSnap(sn);
+            }
+        }
+}
+    for (int f = 0; f < frames; ++f) {
+        w.step(dt);
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum((f + 1) * dt) + "," + std::to_string(w.activeBodyCount()) + "," + std::to_string(w.activeLeafCount()) + "," + fmtNum(w.projectile().pos.x) + "," + fmtNum(w.projectile().pos.y));
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(-3.5, 0.0, 3.5, 0.0, {120, 130, 150}));
+                View3D view; view.yaw = 0.5; view.pitch = 0.25;
+                for (const auto& bd : w.bodies()) {
+                    if (!bd.active) continue;
+                    for (size_t si = 0; si < bd.shardIndices.size(); ++si) {
+                        const int sid = bd.shardIndices[si];
+                        if (sid < 0 || sid >= static_cast<int>(w.shards().size())) continue;
+                        const auto& sh = w.shards()[static_cast<size_t>(sid)];
+                        const mphys::Vec3 off = si < bd.shardLocalOffsets.size() ? bd.shardLocalOffsets[si] : mphys::Vec3{0, 0, 0};
+                        for (const auto& tri : sh.triangles) {
+                            std::pair<double, double> q[3];
+                            const mphys::Vec3 vs[3] = {tri.v0, tri.v1, tri.v2};
+                            for (int k = 0; k < 3; ++k) {
+                                const mphys::Vec3 wp = bd.pos + bd.rot.rotate(off + vs[k]);
+                                q[k] = view.project(wp.x, wp.y, wp.z);
+                            }
+                            RGB c = bd.level == 2 ? RGB{240, 170, 90} : (bd.level == 1 ? RGB{200, 130, 200} : RGB{150, 160, 220});
+                            for (int k = 0; k < 3; ++k) sn.prims.push_back(primLine(q[k].first, q[k].second, q[(k + 1) % 3].first, q[(k + 1) % 3].second, c));
+                        }
+                    }
+                }
+                if (w.projectile().active) {
+                    auto q = view.project(w.projectile().pos.x, w.projectile().pos.y, w.projectile().pos.z);
+                    sn.prims.push_back(primCircle(q.first, q.second, 8.0, {240, 240, 240}));
+                }
+                sn.lines.push_back("ACTIVE=" + std::to_string(w.activeBodyCount()) + " LEAVES=" + std::to_string(w.activeLeafCount()));
+                capPushSnap(sn);
+            }
+        }
+    }
     const double wall = msSince(t0);
 
     const double expectedVol = 8.0 * cfg.boxHalfExtents.x * cfg.boxHalfExtents.y * cfg.boxHalfExtents.z;
@@ -292,6 +608,7 @@ Json runCloth(const Params& p, bool& passed) {
     const double wind = p.num("wind_strength", 2.5, 0.0, 40.0);
     const double dur = p.num("duration_s", 3.0, 0.05, 30.0);
     const float dt = 1.0f / 60.0f;
+    const bool capsuleOn = p.integer("enable_capsule", 1, 0, 1) == 1;
 
     mphys::Cloth3DConfig cfg;
     cfg.substeps = substeps;
@@ -299,20 +616,84 @@ Json runCloth(const Params& p, bool& passed) {
     cfg.damping = static_cast<float>(damping);
     cfg.windX = static_cast<float>(wind);
     cfg.windZ = static_cast<float>(wind * 0.32);
+    cfg.enableCapsule = capsuleOn;
     mphys::Capsule3Df cap{-0.55f, 0.78f, 0.08f, 0.55f, 1.05f, 0.28f, 0.22f};
     mphys::Cloth3DSim cloth(cfg, cap);
 
     const auto t0 = Clock::now();
     const int frames = frameCount(dur, dt);
+    auto clearanceNow = [&]() {
+        double mc = 1e9;
+        const auto& ps = cloth.particles();
+        const double abx = cap.bx - cap.ax, aby = cap.by - cap.ay, abz = cap.bz - cap.az;
+        const double abLenSq = abx * abx + aby * aby + abz * abz;
+        for (int i = 0; i < ps.count; ++i) {
+            const size_t k = static_cast<size_t>(i);
+            if (ps.invM[k] <= 0.0f) continue;
+            double apx = ps.px[k] - cap.ax, apy = ps.py[k] - cap.ay, apz = ps.pz[k] - cap.az;
+            double t = (abLenSq > 1e-12) ? std::clamp((apx * abx + apy * aby + apz * abz) / abLenSq, 0.0, 1.0) : 0.0;
+            double dx = ps.px[k] - (cap.ax + abx * t), dy = ps.py[k] - (cap.ay + aby * t), dz = ps.pz[k] - (cap.az + abz * t);
+            mc = std::min(mc, std::sqrt(dx * dx + dy * dy + dz * dz) - cap.radius);
+        }
+        return mc;
+    };
     double maxStretch = 0.0;
+    double globalMinClear = clearanceNow();
+    int worstFrame = 0;
     bool finite = true;
+    capBounds(-1.2, 1.2, -1.6, 1.9);
+    capCsvHeader("frame,time_s,max_stretch_pct,capsule_clearance_m");
+    { const int f = -1; /* frame 0 = initial state */
+    const auto& ps = cloth.particles(); const double cl = globalMinClear;
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                View3D view;
+                // capsule axis
+                auto a0 = view.project(cap.ax, cap.ay, cap.az), a1 = view.project(cap.bx, cap.by, cap.bz);
+                sn.prims.push_back(primLine(a0.first, a0.second, a1.first, a1.second, {200, 160, 90}));
+                sn.prims.push_back(primCircle(a0.first, a0.second, 14, {200, 160, 90}, true));
+                sn.prims.push_back(primCircle(a1.first, a1.second, 14, {200, 160, 90}, true));
+                for (int i = 0; i < ps.count; ++i) {
+                    const size_t k = static_cast<size_t>(i);
+                    auto q = view.project(ps.px[k], ps.py[k], ps.pz[k]);
+                    sn.prims.push_back(primCircle(q.first, q.second, 2.0, {120, 200, 255}));
+                }
+                sn.lines.push_back("CLEAR=" + fmtNum(cl, 4) + " STRETCH=" + fmtNum(cloth.maxEdgeStretch() * 100.0, 2) + "%");
+                capPushSnap(sn);
+            }
+        }
+}
     for (int f = 0; f < frames; ++f) {
         cloth.step(dt);
         maxStretch = std::max(maxStretch, cloth.maxEdgeStretch());
+        const double cl = clearanceNow();
+        if (cl < globalMinClear) { globalMinClear = cl; worstFrame = f + 1; }
         const auto& ps = cloth.particles();
         for (int i = 0; i < ps.count; ++i) {
             if (!std::isfinite(ps.px[static_cast<size_t>(i)]) || !std::isfinite(ps.py[static_cast<size_t>(i)]) ||
                 !std::isfinite(ps.pz[static_cast<size_t>(i)])) { finite = false; break; }
+        }
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum((f + 1) * dt) + "," + fmtNum(cloth.maxEdgeStretch() * 100.0) + "," + fmtNum(cl, 5));
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                View3D view;
+                // capsule axis
+                auto a0 = view.project(cap.ax, cap.ay, cap.az), a1 = view.project(cap.bx, cap.by, cap.bz);
+                sn.prims.push_back(primLine(a0.first, a0.second, a1.first, a1.second, {200, 160, 90}));
+                sn.prims.push_back(primCircle(a0.first, a0.second, 14, {200, 160, 90}, true));
+                sn.prims.push_back(primCircle(a1.first, a1.second, 14, {200, 160, 90}, true));
+                for (int i = 0; i < ps.count; ++i) {
+                    const size_t k = static_cast<size_t>(i);
+                    auto q = view.project(ps.px[k], ps.py[k], ps.pz[k]);
+                    sn.prims.push_back(primCircle(q.first, q.second, 2.0, {120, 200, 255}));
+                }
+                sn.lines.push_back("CLEAR=" + fmtNum(cl, 4) + " STRETCH=" + fmtNum(cloth.maxEdgeStretch() * 100.0, 2) + "%");
+                capPushSnap(sn);
+            }
         }
         if (!finite) break;
     }
@@ -338,12 +719,14 @@ Json runCloth(const Params& p, bool& passed) {
     }
     const double stretchPct = maxStretch * 100.0;
     const bool stable = finite && std::isfinite(energy);
-    passed = stable && stretchPct < 15.0 && minClear > -0.02;
+    passed = stable && stretchPct < 15.0 && globalMinClear > -0.02;
     const double score = stable ? clamp01(1.0 - stretchPct / 15.0) : 0.0;
 
     Json m = Json::makeObject();
     m.set("max_stretch_pct", Json::makeNumber(roundTo(stretchPct, 1e4)));
-    m.set("min_capsule_clearance_m", Json::makeNumber(roundTo(minClear, 1e5)));
+    m.set("min_capsule_clearance_m", Json::makeNumber(roundTo(globalMinClear, 1e5)));
+    m.set("final_capsule_clearance_m", Json::makeNumber(roundTo(minClear, 1e5)));
+    m.set("worst_clearance_frame", Json::makeNumber(worstFrame));
     m.set("final_energy", Json::makeNumber(roundTo(energy, 1e6)));
     m.set("stable", Json::makeBool(stable));
     m.set("wall_ms", Json::makeNumber(roundTo(wall, 1e3)));
@@ -375,19 +758,71 @@ Json runStack(const Params& p, bool& passed) {
     const int frames = frameCount(dur, dt);
     double maxPen = 0.0;
     bool finite = true;
+    std::vector<double> topVy;
+    capBounds(-2.0, 2.0, -0.8, 12.6);
+    capCsvHeader("frame,time_s,frame_penetration_m,top_y_m,top_vy,top_x_m");
+    { const int f = -1; /* frame 0 = initial state */
+    const double framePen = 0.0;
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(-2.0, 0.5, 2.0, 0.5, {120, 130, 150}));
+                for (size_t i = 1; i < bodies.size(); ++i) {
+                    const auto& b = bodies[i];
+                    sn.prims.push_back(primPoly(boxCorners2D(b.x, b.y, b.hx, b.hy, b.th), i + 1 == bodies.size() ? RGB{235, 120, 70} : RGB{80, 150, 225}));
+                }
+                sn.lines.push_back("PEN=" + fmtNum(framePen, 4) + " TOP_Y=" + fmtNum(bodies.back().y, 3));
+                capPushSnap(sn);
+            }
+        }
+}
     for (int f = 0; f < frames; ++f) {
         s->step(bodies, joints, ignore, dt);
         // Max vertical overlap between vertically stacked neighbours (boxes are unit squares, axis aligned approx)
+        double framePen = 0.0;
         for (size_t i = 1; i < bodies.size(); ++i) {
             const auto& b = bodies[i];
             if (!std::isfinite(b.x) || !std::isfinite(b.y) || !std::isfinite(b.th)) { finite = false; break; }
             const double supportTop = (i == 1) ? (bodies[0].y + bodies[0].hy) : (bodies[i - 1].y + bodies[i - 1].hy);
             const double pen = supportTop - (b.y - b.hy);
-            if (pen > maxPen) maxPen = pen;
+            if (pen > framePen) framePen = pen;
+        }
+        if (framePen > maxPen) maxPen = framePen;
+        topVy.push_back(bodies.back().vy);
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum((f + 1) * dt) + "," + fmtNum(framePen, 5) + "," + fmtNum(bodies.back().y) + "," + fmtNum(bodies.back().vy, 5) + "," + fmtNum(bodies.back().x));
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(-2.0, 0.5, 2.0, 0.5, {120, 130, 150}));
+                for (size_t i = 1; i < bodies.size(); ++i) {
+                    const auto& b = bodies[i];
+                    sn.prims.push_back(primPoly(boxCorners2D(b.x, b.y, b.hx, b.hy, b.th), i + 1 == bodies.size() ? RGB{235, 120, 70} : RGB{80, 150, 225}));
+                }
+                sn.lines.push_back("PEN=" + fmtNum(framePen, 4) + " TOP_Y=" + fmtNum(bodies.back().y, 3));
+                capPushSnap(sn);
+            }
         }
         if (!finite) break;
     }
     const double wall = msSince(t0);
+    // Tail (last 30% of frames) jitter statistics on the top box vertical velocity
+    double tailVar = 0.0; int signFlips = 0;
+    {
+        const size_t n = topVy.size();
+        const size_t start = n - std::max<size_t>(2, n * 3 / 10);
+        double mean = 0.0; size_t cnt = 0;
+        for (size_t i = start; i < n; ++i) { mean += topVy[i]; ++cnt; }
+        mean /= static_cast<double>(std::max<size_t>(1, cnt));
+        for (size_t i = start; i < n; ++i) tailVar += (topVy[i] - mean) * (topVy[i] - mean);
+        tailVar /= static_cast<double>(std::max<size_t>(1, cnt));
+        int prevSign = 0;
+        for (size_t i = start; i < n; ++i) {
+            const int sg = (topVy[i] > 1e-4) ? 1 : ((topVy[i] < -1e-4) ? -1 : 0);
+            if (sg != 0) { if (prevSign != 0 && sg != prevSign) ++signFlips; prevSign = sg; }
+        }
+    }
 
     double drift = 0.0, ke = 0.0, maxTilt = 0.0;
     for (size_t i = 1; i < bodies.size(); ++i) {
@@ -398,14 +833,637 @@ Json runStack(const Params& p, bool& passed) {
     }
     const double topDrop = idealTop - bodies.back().y;
     const bool stable = finite && drift < 0.5 && maxTilt < 20.0 * mphys::kPi / 180.0 && topDrop < 1.0;
-    passed = stable && finite;
-    const double score = stable ? clamp01(1.0 - maxPen / 0.1) : 0.0;
+    // Fail on obvious penetration / sink: > 12 cm worst-frame overlap or > 0.8 m top drop
+    passed = stable && finite && maxPen < 0.12 && topDrop < 0.8;
+    const double score = stable ? clamp01(1.0 - maxPen / 0.1) * clamp01(1.0 - std::max(0.0, topDrop) / 1.0) : 0.0;
 
     Json m = Json::makeObject();
     m.set("solver_name", Json::makeString(s->name()));
     m.set("max_penetration_m", Json::makeNumber(roundTo(maxPen, 1e6)));
+    m.set("max_frame_penetration_m", Json::makeNumber(roundTo(maxPen, 1e6)));
+    m.set("tail_vel_variance", Json::makeNumber(roundTo(tailVar, 1e6)));
+    m.set("tail_sign_flips", Json::makeNumber(signFlips));
     m.set("drift_m", Json::makeNumber(roundTo(drift, 1e5)));
     m.set("kinetic_energy", Json::makeNumber(roundTo(ke, 1e5)));
+    m.set("top_drop_m", Json::makeNumber(roundTo(topDrop, 1e5)));
+    m.set("stable", Json::makeBool(stable));
+    m.set("wall_ms", Json::makeNumber(roundTo(wall, 1e3)));
+    m.set("score", Json::makeNumber(roundTo(score, 1e4)));
+    return m;
+}
+
+
+// ============================ new P0.3 scenes ============================
+
+struct TailStats { double variance = 0.0; int signFlips = 0; };
+
+TailStats tailStats(const std::vector<double>& v) {
+    TailStats t;
+    const size_t n = v.size();
+    if (n < 2) return t;
+    const size_t start = n - std::max<size_t>(2, n * 3 / 10);
+    double mean = 0.0; size_t cnt = 0;
+    for (size_t i = start; i < n; ++i) { mean += v[i]; ++cnt; }
+    mean /= static_cast<double>(cnt);
+    for (size_t i = start; i < n; ++i) t.variance += (v[i] - mean) * (v[i] - mean);
+    t.variance /= static_cast<double>(cnt);
+    int prev = 0;
+    for (size_t i = start; i < n; ++i) {
+        const int sg = (v[i] > 1e-4) ? 1 : ((v[i] < -1e-4) ? -1 : 0);
+        if (sg != 0) { if (prev != 0 && sg != prev) ++t.signFlips; prev = sg; }
+    }
+    return t;
+}
+
+Json runFluidSph(const Params& p, bool& passed) {
+    const std::string solver = p.str("solver", "pbf", {"pbf", "wcsph", "dfsph"});
+    const double dur = p.num("duration_s", 3.0, 0.05, 30.0);
+    const double dt = p.num("dt", 1.0 / 120.0, 1.0 / 2000.0, 0.02);
+    mphys::Fluid2DConfig cfg;
+    if (solver == "wcsph") cfg.solver = mphys::FluidSolverType::WCSPH;
+    else if (solver == "dfsph") cfg.solver = mphys::FluidSolverType::DFSPH;
+    else cfg.solver = mphys::FluidSolverType::PBF;
+    mphys::Fluid2DSim sim(cfg, 14, 14);
+
+    const auto t0 = Clock::now();
+    const int frames = frameCount(dur, dt);
+    double maxErr = 0.0, sumErr = 0.0, maxSpeed = 0.0, peakKe = 0.0;
+    bool finite = true, inside = true;
+    capBounds(-0.1, cfg.domainWidth + 0.1, -0.1, cfg.domainHeight + 0.1);
+    capCsvHeader("frame,time_s,avg_density_error,max_speed,kinetic_energy");
+    { const int f = -1; /* frame 0 = initial state */
+    const double err = sim.avgPositiveDensityError();
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(0, 0, cfg.domainWidth, 0, {120, 130, 150}));
+                sn.prims.push_back(primLine(0, 0, 0, cfg.domainHeight, {120, 130, 150}));
+                sn.prims.push_back(primLine(cfg.domainWidth, 0, cfg.domainWidth, cfg.domainHeight, {120, 130, 150}));
+                for (const auto& q : sim.particles()) sn.prims.push_back(primCircle(q.pos.x, q.pos.y, 3.0, {70, 170, 240}));
+                sn.lines.push_back("DENS_ERR=" + fmtNum(err, 4));
+                capPushSnap(sn);
+            }
+        }
+}
+    for (int f = 0; f < frames; ++f) {
+        sim.step(dt);
+        if (sim.hasNaN()) { finite = false; break; }
+        inside = inside && sim.allInsideDomain();
+        const double err = sim.avgPositiveDensityError();
+        maxErr = std::max(maxErr, err);
+        sumErr += err;
+        maxSpeed = std::max(maxSpeed, sim.maxSpeed());
+        double ke = 0.0;
+        for (const auto& q : sim.particles()) ke += 0.5 * cfg.particleMass * (q.vel.x * q.vel.x + q.vel.y * q.vel.y);
+        peakKe = std::max(peakKe, ke);
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum((f + 1) * dt) + "," + fmtNum(err, 5) + "," + fmtNum(sim.maxSpeed()) + "," + fmtNum(ke));
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(0, 0, cfg.domainWidth, 0, {120, 130, 150}));
+                sn.prims.push_back(primLine(0, 0, 0, cfg.domainHeight, {120, 130, 150}));
+                sn.prims.push_back(primLine(cfg.domainWidth, 0, cfg.domainWidth, cfg.domainHeight, {120, 130, 150}));
+                for (const auto& q : sim.particles()) sn.prims.push_back(primCircle(q.pos.x, q.pos.y, 3.0, {70, 170, 240}));
+                sn.lines.push_back("DENS_ERR=" + fmtNum(err, 4));
+                capPushSnap(sn);
+            }
+        }
+    }
+    const double wall = msSince(t0);
+    double finalErr = sim.avgPositiveDensityError();
+    double ke = 0.0;
+    for (const auto& q : sim.particles()) ke += 0.5 * cfg.particleMass * (q.vel.x * q.vel.x + q.vel.y * q.vel.y);
+    const double avgErr = sumErr / std::max(1, frames);
+    const bool stable = finite && inside;
+    passed = stable && finalErr < 0.15;
+    const double score = stable ? clamp01(1.0 - finalErr / 0.15) : 0.0;
+
+    Json m = Json::makeObject();
+    m.set("solver_name", Json::makeString(solver));
+    m.set("particle_count", Json::makeNumber(static_cast<double>(sim.particles().size())));
+    m.set("final_density_error", Json::makeNumber(roundTo(finalErr, 1e5)));
+    m.set("avg_density_error", Json::makeNumber(roundTo(avgErr, 1e5)));
+    m.set("max_density_error", Json::makeNumber(roundTo(maxErr, 1e5)));
+    m.set("max_speed", Json::makeNumber(roundTo(maxSpeed, 1e4)));
+    m.set("kinetic_energy", Json::makeNumber(roundTo(ke, 1e4)));
+    m.set("peak_kinetic_energy", Json::makeNumber(roundTo(peakKe, 1e4)));
+    m.set("inside_domain", Json::makeBool(inside));
+    m.set("stable", Json::makeBool(stable));
+    m.set("wall_ms", Json::makeNumber(roundTo(wall, 1e3)));
+    m.set("score", Json::makeNumber(roundTo(score, 1e4)));
+    return m;
+}
+
+Json runFlip3d(const Params& p, bool& passed) {
+    const double flipRatio = p.num("flip_ratio", 0.92, 0.0, 1.0);
+    const double amp = p.num("wave_amplitude", 0.32, 0.0, 1.0);
+    const double dur = p.num("duration_s", 1.0, 0.05, 20.0);
+    const double dt = 1.0 / 60.0;
+    mphys::Flip3DConfig cfg;
+    cfg.nx = 20; cfg.ny = 12; cfg.nz = 10; cfg.dx = 0.15;
+    cfg.flipRatio = flipRatio;
+    cfg.waveAmplitude = amp;
+    cfg.pressureIters = 28;
+    mphys::FlipFluid3D sim(cfg);
+    sim.triggerWavePulse(2.8);
+
+    const auto t0 = Clock::now();
+    const int frames = frameCount(dur, dt);
+    double worstPost = 0.0, sumDecay = 0.0, maxSpeed = 0.0;
+    int nDecay = 0;
+    bool finite = true, inside = true;
+    View3D view; view.yaw = 0.42; view.pitch = 0.30;
+    capBounds(-0.4, 3.6, -0.3, 2.2);
+    capCsvHeader("frame,time_s,pre_proj_div,post_proj_div,max_speed,particles");
+    { const int f = -1; /* frame 0 = initial state */
+    const double post = 0.0;
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                const double lx = sim.domainX(), ly = sim.domainY(), lz = sim.domainZ();
+                double corners[8][3] = {{0,0,0},{lx,0,0},{lx,ly,0},{0,ly,0},{0,0,lz},{lx,0,lz},{lx,ly,lz},{0,ly,lz}};
+                const int edges[12][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}};
+                for (auto& e : edges) {
+                    auto a = view.project(corners[e[0]][0], corners[e[0]][1], corners[e[0]][2]);
+                    auto b = view.project(corners[e[1]][0], corners[e[1]][1], corners[e[1]][2]);
+                    sn.prims.push_back(primLine(a.first, a.second, b.first, b.second, {110, 145, 185}));
+                }
+                for (const auto& q : sim.particles()) {
+                    auto a = view.project(q.pos.x, q.pos.y, q.pos.z);
+                    sn.prims.push_back(primCircle(a.first, a.second, 2.2, {60, 170, 235}));
+                }
+                for (const auto& d : sim.diffuseParticles()) {
+                    auto a = view.project(d.pos.x, d.pos.y, d.pos.z);
+                    sn.prims.push_back(primCircle(a.first, a.second, 1.6, {240, 248, 255}));
+                }
+                sn.lines.push_back("POST_DIV=" + fmtNum(post, 4));
+                capPushSnap(sn);
+            }
+        }
+}
+    for (int f = 0; f < frames; ++f) {
+        sim.step(dt);
+        if (sim.hasNaN()) { finite = false; break; }
+        inside = inside && sim.allInsideDomain();
+        const double pre = sim.lastPreProjMaxDiv();
+        const double post = sim.lastPostProjMaxDiv();
+        worstPost = std::max(worstPost, post);
+        if (pre > 1e-9) { sumDecay += 1.0 - post / pre; ++nDecay; }
+        for (const auto& q : sim.particles()) maxSpeed = std::max(maxSpeed, q.vel.len());
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum((f + 1) * dt) + "," + fmtNum(pre, 5) + "," + fmtNum(post, 5) + "," + fmtNum(maxSpeed) + "," + std::to_string(sim.particles().size()));
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                const double lx = sim.domainX(), ly = sim.domainY(), lz = sim.domainZ();
+                double corners[8][3] = {{0,0,0},{lx,0,0},{lx,ly,0},{0,ly,0},{0,0,lz},{lx,0,lz},{lx,ly,lz},{0,ly,lz}};
+                const int edges[12][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}};
+                for (auto& e : edges) {
+                    auto a = view.project(corners[e[0]][0], corners[e[0]][1], corners[e[0]][2]);
+                    auto b = view.project(corners[e[1]][0], corners[e[1]][1], corners[e[1]][2]);
+                    sn.prims.push_back(primLine(a.first, a.second, b.first, b.second, {110, 145, 185}));
+                }
+                for (const auto& q : sim.particles()) {
+                    auto a = view.project(q.pos.x, q.pos.y, q.pos.z);
+                    sn.prims.push_back(primCircle(a.first, a.second, 2.2, {60, 170, 235}));
+                }
+                for (const auto& d : sim.diffuseParticles()) {
+                    auto a = view.project(d.pos.x, d.pos.y, d.pos.z);
+                    sn.prims.push_back(primCircle(a.first, a.second, 1.6, {240, 248, 255}));
+                }
+                sn.lines.push_back("POST_DIV=" + fmtNum(post, 4));
+                capPushSnap(sn);
+            }
+        }
+    }
+    const double wall = msSince(t0);
+    const double decay = nDecay ? sumDecay / nDecay : 0.0;
+    const bool stable = finite && inside;
+    passed = stable && decay > 0.8;
+    const double score = stable ? clamp01(decay) : 0.0;
+
+    Json m = Json::makeObject();
+    m.set("divergence_decay_ratio", Json::makeNumber(roundTo(decay, 1e4)));
+    m.set("final_pre_proj_div", Json::makeNumber(roundTo(sim.lastPreProjMaxDiv(), 1e5)));
+    m.set("final_post_proj_div", Json::makeNumber(roundTo(sim.lastPostProjMaxDiv(), 1e5)));
+    m.set("worst_post_proj_div", Json::makeNumber(roundTo(worstPost, 1e5)));
+    m.set("particle_count", Json::makeNumber(static_cast<double>(sim.particles().size())));
+    m.set("diffuse_particle_count", Json::makeNumber(static_cast<double>(sim.diffuseParticles().size())));
+    m.set("max_speed", Json::makeNumber(roundTo(maxSpeed, 1e4)));
+    m.set("inside_domain", Json::makeBool(inside));
+    m.set("stable", Json::makeBool(stable));
+    m.set("wall_ms", Json::makeNumber(roundTo(wall, 1e3)));
+    m.set("score", Json::makeNumber(roundTo(score, 1e4)));
+    return m;
+}
+
+Json runMpm2d(const Params& p, bool& passed) {
+    const double young = p.num("youngs_modulus", 600.0, 10.0, 1.0e5);
+    const double dur = p.num("duration_s", 1.5, 0.05, 20.0);
+    const double dt = p.num("dt", 2.0e-4, 1.0e-5, 1.0e-3);
+    mphys::MPMConfig2D cfg;
+    cfg.youngsModulus = young;
+    mphys::MLSMPM2DSim sim(cfg);
+    sim.addElasticBlock({0.30, 0.50}, {0.25, 0.25}, 16, 16, {0.0, 0.0});
+
+    const double mass0 = sim.totalParticleMass();
+    const auto t0 = Clock::now();
+    const int frames = frameCount(dur, dt);
+    double maxJ = 0.0, maxSpeed = 0.0, peakKe = 0.0;
+    bool finite = true;
+    capBounds(-0.02, 1.02, -0.02, 1.02);
+    capCsvHeader("frame,time_s,com_y,max_speed,max_abs_det_f_minus_1,kinetic_energy");
+    { const int f = -1; /* frame 0 = initial state */
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(0.02, 0.02, 0.98, 0.02, {120, 130, 150}));
+                sn.prims.push_back(primLine(0.02, 0.02, 0.02, 0.98, {120, 130, 150}));
+                sn.prims.push_back(primLine(0.98, 0.02, 0.98, 0.98, {120, 130, 150}));
+                sn.prims.push_back(primLine(0.02, 0.98, 0.98, 0.98, {120, 130, 150}));
+                for (const auto& q : sim.particles()) {
+                    const double J = q.F[0][0] * q.F[1][1] - q.F[0][1] * q.F[1][0];
+                    const double d = std::clamp(std::abs(J - 1.0) * 3.0, 0.0, 1.0);
+                    RGB c{static_cast<uint8_t>(80 + 170 * d), static_cast<uint8_t>(210 - 90 * d), 120};
+                    sn.prims.push_back(primCircle(q.pos.x, q.pos.y, 2.4, c));
+                }
+                sn.lines.push_back("COM_Y=" + fmtNum(sim.centerOfMassY(), 3) + " MAXDEF=" + fmtNum(maxJ, 3));
+                capPushSnap(sn);
+            }
+        }
+}
+    for (int f = 0; f < frames; ++f) {
+        sim.step(dt);
+        if (sim.hasNaN()) { finite = false; break; }
+        double ke = 0.0, ms = 0.0;
+        for (const auto& q : sim.particles()) {
+            const double J = q.F[0][0] * q.F[1][1] - q.F[0][1] * q.F[1][0];
+            maxJ = std::max(maxJ, std::abs(J - 1.0));
+            const double sp = std::sqrt(q.vel.x * q.vel.x + q.vel.y * q.vel.y);
+            ms = std::max(ms, sp);
+            ke += 0.5 * q.mass * sp * sp;
+        }
+        maxSpeed = std::max(maxSpeed, ms);
+        peakKe = std::max(peakKe, ke);
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum((f + 1) * dt, 5) + "," + fmtNum(sim.centerOfMassY(), 5) + "," + fmtNum(ms) + "," + fmtNum(maxJ, 5) + "," + fmtNum(ke, 6));
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(0.02, 0.02, 0.98, 0.02, {120, 130, 150}));
+                sn.prims.push_back(primLine(0.02, 0.02, 0.02, 0.98, {120, 130, 150}));
+                sn.prims.push_back(primLine(0.98, 0.02, 0.98, 0.98, {120, 130, 150}));
+                sn.prims.push_back(primLine(0.02, 0.98, 0.98, 0.98, {120, 130, 150}));
+                for (const auto& q : sim.particles()) {
+                    const double J = q.F[0][0] * q.F[1][1] - q.F[0][1] * q.F[1][0];
+                    const double d = std::clamp(std::abs(J - 1.0) * 3.0, 0.0, 1.0);
+                    RGB c{static_cast<uint8_t>(80 + 170 * d), static_cast<uint8_t>(210 - 90 * d), 120};
+                    sn.prims.push_back(primCircle(q.pos.x, q.pos.y, 2.4, c));
+                }
+                sn.lines.push_back("COM_Y=" + fmtNum(sim.centerOfMassY(), 3) + " MAXDEF=" + fmtNum(maxJ, 3));
+                capPushSnap(sn);
+            }
+        }
+    }
+    const double wall = msSince(t0);
+    const double mass1 = sim.totalParticleMass();
+    const double gridMass = sim.lastGridMass();
+    const double massErrPct = std::abs(mass1 - mass0) / std::max(1e-12, mass0) * 100.0;
+    const double gridErrPct = std::abs(gridMass - mass0) / std::max(1e-12, mass0) * 100.0;
+    const bool stable = finite;
+    passed = stable && massErrPct < 0.1 && maxJ < 1.5;
+    const double score = stable ? clamp01(1.0 - maxJ / 1.5) : 0.0;
+
+    Json m = Json::makeObject();
+    m.set("particle_count", Json::makeNumber(static_cast<double>(sim.particles().size())));
+    m.set("mass_error_pct", Json::makeNumber(roundTo(massErrPct, 1e5)));
+    m.set("grid_mass_error_pct", Json::makeNumber(roundTo(gridErrPct, 1e4)));
+    m.set("max_deformation", Json::makeNumber(roundTo(maxJ, 1e4)));
+    m.set("max_speed", Json::makeNumber(roundTo(maxSpeed, 1e4)));
+    m.set("peak_kinetic_energy", Json::makeNumber(roundTo(peakKe, 1e6)));
+    m.set("final_com_y", Json::makeNumber(roundTo(sim.centerOfMassY(), 1e4)));
+    m.set("stable", Json::makeBool(stable));
+    m.set("wall_ms", Json::makeNumber(roundTo(wall, 1e3)));
+    m.set("score", Json::makeNumber(roundTo(score, 1e4)));
+    return m;
+}
+
+Json runSoftbodyTet(const Params& p, bool& passed) {
+    const std::string solver = p.str("solver", "vbd", {"xpbd", "vbd"});
+    const int substeps = p.integer("substeps", 4, 1, 32);
+    const int iters = p.integer("iterations", 6, 1, 64);
+    const double dur = p.num("duration_s", 2.0, 0.05, 20.0);
+    const double dt = 1.0 / 60.0;
+    auto mesh = mphys::makeTetCubeMesh(3, 3, 3, 0.6, {0.0, 1.2, 0.0}, 8.0);
+    std::unique_ptr<mphys::XPBDTetSoftBody> xpbd;
+    std::unique_ptr<mphys::VBDTetSoftBody> vbd;
+    if (solver == "xpbd") xpbd = std::make_unique<mphys::XPBDTetSoftBody>(mesh);
+    else vbd = std::make_unique<mphys::VBDTetSoftBody>(mesh);
+    auto positions = [&]() -> const std::vector<mphys::Vec3>& { return xpbd ? xpbd->positions() : vbd->positions(); };
+    auto minDet = [&]() { return xpbd ? xpbd->minTetDetF() : vbd->minTetDetF(); };
+    auto volRatio = [&]() { return xpbd ? xpbd->totalVolumeRatio() : vbd->totalVolumeRatio(); };
+    auto comY = [&]() { return xpbd ? xpbd->centerOfMassY() : vbd->centerOfMassY(); };
+    const auto& surf = mesh.surfaceTriangles;
+
+    const auto t0 = Clock::now();
+    const int frames = frameCount(dur, dt);
+    double minDetAll = 1e9, maxVolErr = 0.0;
+    bool finite = true;
+    View3D view;
+    capBounds(-1.0, 1.0, -0.15, 2.0);
+    capCsvHeader("frame,time_s,com_y,min_det_f,volume_ratio");
+    { const int f = -1; /* frame 0 = initial state */
+    const double md = minDet(); const double vr = volRatio();
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(-1.0, 0.0, 1.0, 0.0, {120, 130, 150}));
+                const auto& pos = positions();
+                for (size_t t = 0; t + 2 < surf.size(); t += 3) {
+                    std::pair<double, double> poly[3];
+                    for (int k = 0; k < 3; ++k) {
+                        const auto& q = pos[static_cast<size_t>(surf[t + static_cast<size_t>(k)])];
+                        poly[k] = view.project(q.x, q.y, q.z);
+                    }
+                    for (int k = 0; k < 3; ++k) {
+                        sn.prims.push_back(primLine(poly[k].first, poly[k].second, poly[(k + 1) % 3].first, poly[(k + 1) % 3].second, {120, 220, 170}));
+                    }
+                }
+                sn.lines.push_back("MIN_DET_F=" + fmtNum(md, 3) + " VOL_RATIO=" + fmtNum(vr, 3));
+                capPushSnap(sn);
+            }
+        }
+}
+    for (int f = 0; f < frames; ++f) {
+        if (xpbd) xpbd->step(dt, substeps, iters);
+        else vbd->step(dt, substeps, iters);
+        for (const auto& q : positions()) {
+            if (!std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z)) { finite = false; break; }
+        }
+        const double md = minDet();
+        const double vr = volRatio();
+        if (std::isfinite(md)) minDetAll = std::min(minDetAll, md);
+        maxVolErr = std::max(maxVolErr, std::abs(vr - 1.0));
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum((f + 1) * dt) + "," + fmtNum(comY()) + "," + fmtNum(md, 5) + "," + fmtNum(vr, 5));
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                sn.prims.push_back(primLine(-1.0, 0.0, 1.0, 0.0, {120, 130, 150}));
+                const auto& pos = positions();
+                for (size_t t = 0; t + 2 < surf.size(); t += 3) {
+                    std::pair<double, double> poly[3];
+                    for (int k = 0; k < 3; ++k) {
+                        const auto& q = pos[static_cast<size_t>(surf[t + static_cast<size_t>(k)])];
+                        poly[k] = view.project(q.x, q.y, q.z);
+                    }
+                    for (int k = 0; k < 3; ++k) {
+                        sn.prims.push_back(primLine(poly[k].first, poly[k].second, poly[(k + 1) % 3].first, poly[(k + 1) % 3].second, {120, 220, 170}));
+                    }
+                }
+                sn.lines.push_back("MIN_DET_F=" + fmtNum(md, 3) + " VOL_RATIO=" + fmtNum(vr, 3));
+                capPushSnap(sn);
+            }
+        }
+        if (!finite) break;
+    }
+    const double wall = msSince(t0);
+    const double volErrPct = std::abs(volRatio() - 1.0) * 100.0;
+    const bool stable = finite && minDetAll > 0.0;
+    passed = stable && maxVolErr < 0.35;
+    const double score = stable ? clamp01(1.0 - maxVolErr / 0.35) : 0.0;
+
+    Json m = Json::makeObject();
+    m.set("solver_name", Json::makeString(solver));
+    m.set("min_det_f", Json::makeNumber(roundTo(minDetAll, 1e5)));
+    m.set("final_volume_ratio", Json::makeNumber(roundTo(volRatio(), 1e5)));
+    m.set("volume_error_pct", Json::makeNumber(roundTo(volErrPct, 1e4)));
+    m.set("max_volume_error_pct", Json::makeNumber(roundTo(maxVolErr * 100.0, 1e4)));
+    m.set("final_com_y", Json::makeNumber(roundTo(comY(), 1e4)));
+    m.set("stable", Json::makeBool(stable));
+    m.set("wall_ms", Json::makeNumber(roundTo(wall, 1e3)));
+    m.set("score", Json::makeNumber(roundTo(score, 1e4)));
+    return m;
+}
+
+Json runCosserat(const Params& p, bool& passed) {
+    const int segments = p.integer("segments", 12, 2, 64);
+    const double bendC = p.num("bend_compliance", 1e-3, 0.0, 1.0);
+    const double twist = p.num("tip_twist_rad", 0.0, -6.3, 6.3);
+    const double dur = p.num("duration_s", 3.0, 0.05, 20.0);
+    const double dt = 1.0 / 60.0;
+    mphys::CosseratConfig cfg;
+    cfg.numSegments = segments;
+    cfg.bendCompliance = bendC;
+    mphys::CosseratRodSim rod(cfg);
+    if (std::abs(twist) > 1e-9) rod.setTipTwistPin(true, twist);
+
+    const auto t0 = Clock::now();
+    const int frames = frameCount(dur, dt);
+    double maxStretch = 0.0, maxBend = 0.0;
+    bool finite = true;
+    capBounds(-0.3, 2.1, -0.2, 2.4);
+    capCsvHeader("frame,time_s,tip_x,tip_y,tip_droop,max_stretch_pct");
+    { const int f = -1; /* frame 0 = initial state */
+    const auto& pos = rod.positions();
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                for (size_t i = 1; i < pos.size(); ++i) {
+                    sn.prims.push_back(primLine(pos[i - 1].x, pos[i - 1].y, pos[i].x, pos[i].y, {240, 190, 80}));
+                    sn.prims.push_back(primCircle(pos[i].x, pos[i].y, 2.5, {255, 230, 160}));
+                }
+                sn.prims.push_back(primCircle(pos.front().x, pos.front().y, 4.0, {230, 80, 80}));
+                sn.lines.push_back("TIP_DROOP=" + fmtNum(rod.tipDroopY(), 3));
+                capPushSnap(sn);
+            }
+        }
+}
+    for (int f = 0; f < frames; ++f) {
+        rod.step(dt, 4, 8);
+        const auto& pos = rod.positions();
+        double stretch = 0.0, bend = 0.0;
+        for (size_t i = 1; i < pos.size(); ++i) {
+            const double len = (pos[i] - pos[i - 1]).len();
+            stretch = std::max(stretch, std::abs(len - cfg.segmentLength) / cfg.segmentLength);
+            if (!std::isfinite(pos[i].x) || !std::isfinite(pos[i].y) || !std::isfinite(pos[i].z)) finite = false;
+        }
+        for (size_t i = 1; i + 1 < pos.size(); ++i) {
+            mphys::Vec3 a = (pos[i] - pos[i - 1]).normalized();
+            mphys::Vec3 b = (pos[i + 1] - pos[i]).normalized();
+            bend += std::acos(std::clamp(a.dot(b), -1.0, 1.0));
+        }
+        maxStretch = std::max(maxStretch, stretch);
+        maxBend = std::max(maxBend, bend);
+        const auto& tip = pos.back();
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum((f + 1) * dt) + "," + fmtNum(tip.x) + "," + fmtNum(tip.y) + "," + fmtNum(rod.tipDroopY()) + "," + fmtNum(stretch * 100.0));
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                for (size_t i = 1; i < pos.size(); ++i) {
+                    sn.prims.push_back(primLine(pos[i - 1].x, pos[i - 1].y, pos[i].x, pos[i].y, {240, 190, 80}));
+                    sn.prims.push_back(primCircle(pos[i].x, pos[i].y, 2.5, {255, 230, 160}));
+                }
+                sn.prims.push_back(primCircle(pos.front().x, pos.front().y, 4.0, {230, 80, 80}));
+                sn.lines.push_back("TIP_DROOP=" + fmtNum(rod.tipDroopY(), 3));
+                capPushSnap(sn);
+            }
+        }
+        if (!finite) break;
+    }
+    const double wall = msSince(t0);
+    const auto& pos = rod.positions();
+    const auto& qs = rod.orientations();
+    const auto& tip = pos.back();
+    const double quatErr = rod.maxQuatNormError();
+    const bool stable = finite && std::isfinite(quatErr);
+    passed = stable && maxStretch < 0.05 && quatErr < 1e-3;
+    const double score = stable ? clamp01(1.0 - maxStretch / 0.05) : 0.0;
+
+    Json m = Json::makeObject();
+    m.set("tip_x_m", Json::makeNumber(roundTo(tip.x, 1e4)));
+    m.set("tip_y_m", Json::makeNumber(roundTo(tip.y, 1e4)));
+    m.set("tip_z_m", Json::makeNumber(roundTo(tip.z, 1e4)));
+    m.set("tip_droop_m", Json::makeNumber(roundTo(rod.tipDroopY(), 1e4)));
+    m.set("tip_quat_w", Json::makeNumber(roundTo(qs.back().w, 1e4)));
+    m.set("max_stretch_pct", Json::makeNumber(roundTo(maxStretch * 100.0, 1e4)));
+    m.set("max_bend_angle_sum_rad", Json::makeNumber(roundTo(maxBend, 1e4)));
+    m.set("max_quat_norm_error", Json::makeNumber(roundTo(quatErr, 1e8)));
+    m.set("stable", Json::makeBool(stable));
+    m.set("wall_ms", Json::makeNumber(roundTo(wall, 1e3)));
+    m.set("score", Json::makeNumber(roundTo(score, 1e4)));
+    return m;
+}
+
+Json runStack3D(const Params& p, bool& passed) {
+    const std::string solver = p.str("solver", "avbd", {"tgs", "xpbd", "avbd", "pgs"});
+    const int layers = p.integer("layers", 5, 1, 20);
+    const double ratio = p.num("mass_ratio", 50.0, 1.0, 10000.0);
+    const int substeps = p.integer("substeps", 4, 1, 64);
+    const int iters = p.integer("iterations", 2, 1, 64);
+    const double dur = p.num("duration_s", 4.0, 0.05, 30.0);
+    const double dt = 1.0 / 60.0;
+    if (solver == "pgs") throw std::runtime_error("rigid_stack_3d: solver 'pgs' is not available in the 3D solver set (use tgs / xpbd / avbd)");
+
+    mphys::Solver3DType type = mphys::Solver3DType::AVBD;
+    if (solver == "tgs") type = mphys::Solver3DType::TGS;
+    else if (solver == "xpbd") type = mphys::Solver3DType::XPBD;
+    mphys::Solver3DStepper stepper(type, substeps, iters);
+    auto bodies = mphys::makeStack3DScene(layers, ratio);
+    const double idealTop = bodies.back().pos.y;
+
+    const auto t0 = Clock::now();
+    const int frames = frameCount(dur, dt);
+    double maxPen = 0.0, maxTiltAll = 0.0;
+    bool finite = true;
+    std::vector<double> topVy;
+    View3D view; view.yaw = 0.6; view.pitch = 0.32;
+    capBounds(-2.2, 2.2, -1.2, static_cast<double>(layers) + 1.6);
+    capCsvHeader("frame,time_s,frame_penetration_m,top_y_m,top_vy,max_tilt_deg,top_horiz_drift_m");
+    { const int f = -1; /* frame 0 = initial state */
+    const double pen = mphys::maxPenetration3D(bodies); const double tilt = 0.0;
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                auto g0 = view.project(-2.0, 0.0, 0.0), g1 = view.project(2.0, 0.0, 0.0);
+                sn.prims.push_back(primLine(g0.first, g0.second, g1.first, g1.second, {120, 130, 150}));
+                for (size_t i = 1; i < bodies.size(); ++i) {
+                    const auto& b = bodies[i];
+                    mphys::Vec3 lc[8];
+                    int idx = 0;
+                    for (int sx = -1; sx <= 1; sx += 2)
+                        for (int sy = -1; sy <= 1; sy += 2)
+                            for (int sz = -1; sz <= 1; sz += 2)
+                                lc[idx++] = {sx * b.halfExtents.x, sy * b.halfExtents.y, sz * b.halfExtents.z};
+                    std::pair<double, double> pc[8];
+                    for (int k = 0; k < 8; ++k) {
+                        mphys::Vec3 w = b.pos + b.rot.rotate(lc[k]);
+                        pc[k] = view.project(w.x, w.y, w.z);
+                    }
+                    const int edges[12][2] = {{0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7}};
+                    RGB col = (i + 1 == bodies.size()) ? RGB{235, 120, 70} : RGB{80, 150, 225};
+                    for (auto& e : edges) sn.prims.push_back(primLine(pc[e[0]].first, pc[e[0]].second, pc[e[1]].first, pc[e[1]].second, col));
+                }
+                sn.lines.push_back("PEN=" + fmtNum(pen, 4) + " TILT=" + fmtNum(tilt, 2) + "DEG");
+                capPushSnap(sn);
+            }
+        }
+}
+    for (int f = 0; f < frames; ++f) {
+        stepper.step(bodies, dt);
+        const double pen = mphys::maxPenetration3D(bodies);
+        maxPen = std::max(maxPen, pen);
+        double tilt = 0.0, drift = 0.0;
+        for (size_t i = 1; i < bodies.size(); ++i) {
+            const auto& b = bodies[i];
+            if (!std::isfinite(b.pos.x) || !std::isfinite(b.pos.y) || !std::isfinite(b.pos.z)) { finite = false; break; }
+            tilt = std::max(tilt, b.rot.tiltDeg());
+            drift = std::max(drift, std::hypot(b.pos.x, b.pos.z));
+        }
+        maxTiltAll = std::max(maxTiltAll, tilt);
+        topVy.push_back(bodies.back().vel.y);
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum((f + 1) * dt) + "," + fmtNum(pen, 5) + "," + fmtNum(bodies.back().pos.y) + "," + fmtNum(bodies.back().vel.y, 5) + "," + fmtNum(tilt, 3) + "," + fmtNum(drift));
+        {
+            const int snapFrame = (f < 0) ? 0 : f + 1;
+            if (capWantSnap(snapFrame)) {
+                Snap sn; sn.frame = snapFrame;
+                auto g0 = view.project(-2.0, 0.0, 0.0), g1 = view.project(2.0, 0.0, 0.0);
+                sn.prims.push_back(primLine(g0.first, g0.second, g1.first, g1.second, {120, 130, 150}));
+                for (size_t i = 1; i < bodies.size(); ++i) {
+                    const auto& b = bodies[i];
+                    mphys::Vec3 lc[8];
+                    int idx = 0;
+                    for (int sx = -1; sx <= 1; sx += 2)
+                        for (int sy = -1; sy <= 1; sy += 2)
+                            for (int sz = -1; sz <= 1; sz += 2)
+                                lc[idx++] = {sx * b.halfExtents.x, sy * b.halfExtents.y, sz * b.halfExtents.z};
+                    std::pair<double, double> pc[8];
+                    for (int k = 0; k < 8; ++k) {
+                        mphys::Vec3 w = b.pos + b.rot.rotate(lc[k]);
+                        pc[k] = view.project(w.x, w.y, w.z);
+                    }
+                    const int edges[12][2] = {{0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7}};
+                    RGB col = (i + 1 == bodies.size()) ? RGB{235, 120, 70} : RGB{80, 150, 225};
+                    for (auto& e : edges) sn.prims.push_back(primLine(pc[e[0]].first, pc[e[0]].second, pc[e[1]].first, pc[e[1]].second, col));
+                }
+                sn.lines.push_back("PEN=" + fmtNum(pen, 4) + " TILT=" + fmtNum(tilt, 2) + "DEG");
+                capPushSnap(sn);
+            }
+        }
+        if (!finite) break;
+    }
+    const double wall = msSince(t0);
+    const TailStats ts = tailStats(topVy);
+
+    double finalTilt = 0.0, finalDrift = 0.0;
+    for (size_t i = 1; i < bodies.size(); ++i) {
+        finalTilt = std::max(finalTilt, bodies[i].rot.tiltDeg());
+        finalDrift = std::max(finalDrift, std::hypot(bodies[i].pos.x, bodies[i].pos.z));
+    }
+    const double topDrift = std::hypot(bodies.back().pos.x, bodies.back().pos.z);
+    const double topDrop = idealTop - bodies.back().pos.y;
+    const bool stable = finite && finalTilt < 20.0 && finalDrift < 0.6 && topDrop < 1.0;
+    passed = stable && maxPen < 0.12;
+    const double score = stable ? clamp01(1.0 - maxPen / 0.1) * clamp01(1.0 - std::max(0.0, topDrop) / 1.0) * clamp01(1.0 - finalTilt / 20.0) : 0.0;
+
+    Json m = Json::makeObject();
+    m.set("solver_name", Json::makeString(solver));
+    m.set("max_penetration_m", Json::makeNumber(roundTo(maxPen, 1e6)));
+    m.set("max_frame_penetration_m", Json::makeNumber(roundTo(maxPen, 1e6)));
+    m.set("tail_vel_variance", Json::makeNumber(roundTo(ts.variance, 1e6)));
+    m.set("tail_sign_flips", Json::makeNumber(ts.signFlips));
+    m.set("top_drift_m", Json::makeNumber(roundTo(topDrift, 1e5)));
+    m.set("max_drift_m", Json::makeNumber(roundTo(finalDrift, 1e5)));
+    m.set("final_tilt_deg", Json::makeNumber(roundTo(finalTilt, 1e3)));
+    m.set("max_tilt_deg", Json::makeNumber(roundTo(maxTiltAll, 1e3)));
     m.set("top_drop_m", Json::makeNumber(roundTo(topDrop, 1e5)));
     m.set("stable", Json::makeBool(stable));
     m.set("wall_ms", Json::makeNumber(roundTo(wall, 1e3)));
@@ -518,6 +1576,7 @@ const std::vector<SceneSpec>& sceneRegistry() {
                 {"compliance", "number", "0", "distance constraint compliance", {}},
                 {"damping", "number", "0.994", "velocity damping factor per step", {}},
                 {"wind_strength", "number", "2.5", "wind along +X (m/s), Z wind = 0.32x", {}},
+                {"enable_capsule", "integer", "1", "1 = capsule collision on, 0 = off (exposes penetration)", {}},
                 {"duration_s", "number", "3", "simulated duration (s)", {}},
             };
             s.metrics = {
@@ -545,6 +1604,118 @@ const std::vector<SceneSpec>& sceneRegistry() {
                 {"kinetic_energy", "final kinetic energy"},
                 {"top_drop_m", "drop of the top box from its ideal height (m)"},
                 {"stable", "stack upright: drift, tilt and top drop bounded"},
+            };
+            r.push_back(s);
+        }
+        {
+            SceneSpec s;
+            s.id = "fluid_sph";
+            s.description = "2D SPH fluid dam break (Fluid2DSim): PBF / WCSPH / DFSPH";
+            s.params = {
+                {"solver", "string", "pbf", "SPH variant", {"pbf", "wcsph", "dfsph"}},
+                {"duration_s", "number", "3", "simulated duration (s)", {}},
+                {"dt", "number", "0.0083333333", "simulation time step (s)", {}},
+            };
+            s.metrics = {
+                {"final_density_error", "average positive relative density error at end"},
+                {"max_density_error", "maximum density error over rollout"},
+                {"max_speed", "maximum particle speed (m/s)"},
+                {"kinetic_energy", "final kinetic energy"},
+                {"stable", "finite and inside domain"},
+            };
+            r.push_back(s);
+        }
+        {
+            SceneSpec s;
+            s.id = "flip_3d";
+            s.description = "3D MAC PIC/FLIP wave tank (FlipFluid3D)";
+            s.params = {
+                {"flip_ratio", "number", "0.92", "PIC/FLIP blend (0 = PIC, 1 = FLIP)", {}},
+                {"wave_amplitude", "number", "0.32", "wave paddle amplitude (m)", {}},
+                {"duration_s", "number", "1", "simulated duration (s)", {}},
+            };
+            s.metrics = {
+                {"divergence_decay_ratio", "mean fraction of divergence removed by pressure projection"},
+                {"final_post_proj_div", "post-projection max divergence at end"},
+                {"particle_count", "fluid particle count"},
+                {"max_speed", "maximum particle speed (m/s)"},
+                {"stable", "finite and inside domain"},
+            };
+            r.push_back(s);
+        }
+        {
+            SceneSpec s;
+            s.id = "mpm_2d";
+            s.description = "2D MLS-MPM elastic block drop (MLSMPM2DSim)";
+            s.params = {
+                {"youngs_modulus", "number", "600", "Young's modulus", {}},
+                {"duration_s", "number", "1.5", "simulated duration (s)", {}},
+                {"dt", "number", "0.0002", "MPM time step (s)", {}},
+            };
+            s.metrics = {
+                {"mass_error_pct", "particle mass conservation error (%)"},
+                {"grid_mass_error_pct", "grid mass vs particle mass error (%)"},
+                {"max_deformation", "maximum |det(F) - 1|"},
+                {"peak_kinetic_energy", "peak kinetic energy"},
+                {"stable", "finite"},
+            };
+            r.push_back(s);
+        }
+        {
+            SceneSpec s;
+            s.id = "softbody_tet";
+            s.description = "3D tetrahedral soft body drop (XPBDTetSoftBody / VBDTetSoftBody)";
+            s.params = {
+                {"solver", "string", "vbd", "soft body solver", {"xpbd", "vbd"}},
+                {"substeps", "integer", "4", "substeps per frame", {}},
+                {"iterations", "integer", "6", "solver iterations", {}},
+                {"duration_s", "number", "2", "simulated duration (s)", {}},
+            };
+            s.metrics = {
+                {"min_det_f", "minimum det(F) over rollout (inversion if <= 0)"},
+                {"volume_error_pct", "final volume ratio error (%)"},
+                {"max_volume_error_pct", "maximum volume ratio error over rollout (%)"},
+                {"stable", "finite and no inversion"},
+            };
+            r.push_back(s);
+        }
+        {
+            SceneSpec s;
+            s.id = "cosserat_rod";
+            s.description = "XPBD Cosserat rod cantilever (CosseratRodSim)";
+            s.params = {
+                {"segments", "integer", "12", "number of rod segments", {}},
+                {"bend_compliance", "number", "0.001", "bend/twist compliance", {}},
+                {"tip_twist_rad", "number", "0", "tip twist pin angle (rad), 0 = free", {}},
+                {"duration_s", "number", "3", "simulated duration (s)", {}},
+            };
+            s.metrics = {
+                {"tip_droop_m", "root height minus tip height (m)"},
+                {"max_stretch_pct", "maximum segment stretch (%)"},
+                {"max_bend_angle_sum_rad", "maximum sum of joint bend angles (rad)"},
+                {"stable", "finite"},
+            };
+            r.push_back(s);
+        }
+        {
+            SceneSpec s;
+            s.id = "rigid_stack_3d";
+            s.description = "3D box stack with heavy top (TGS / XPBD / AVBD); supports --render contact sheets";
+            s.params = {
+                {"solver", "string", "avbd", "3D solver (pgs is not available in 3D)", {"tgs", "xpbd", "avbd"}},
+                {"layers", "integer", "5", "number of stacked boxes", {}},
+                {"mass_ratio", "number", "50", "top box mass ratio", {}},
+                {"substeps", "integer", "4", "solver substeps", {}},
+                {"iterations", "integer", "2", "solver iterations", {}},
+                {"duration_s", "number", "4", "simulated duration (s)", {}},
+            };
+            s.metrics = {
+                {"max_frame_penetration_m", "maximum per-frame penetration over the whole rollout (m)"},
+                {"tail_vel_variance", "variance of top box vertical velocity over the last 30% of frames"},
+                {"tail_sign_flips", "direction flips of top box vertical velocity in the tail (jitter)"},
+                {"top_drift_m", "horizontal drift of the top box (m)"},
+                {"final_tilt_deg", "maximum box tilt at end (deg)"},
+                {"stable", "upright stack"},
             };
             r.push_back(s);
         }
@@ -600,7 +1771,63 @@ Json errorJson(const std::string& message) {
     return e;
 }
 
-Json evaluateConfig(const Json& config) {
+// Compose captured snapshots into a contact sheet PNG.
+bool writeContactSheet(const CaptureCtx& cap, const std::string& path, bool passed, double score) {
+    const int tileW = 320, tileH = 250, labelH = 46, headH = 30, pad = 6;
+    const int n = static_cast<int>(cap.snaps.size());
+    if (n == 0) return false;
+    const int cols = std::min(3, n);
+    const int rows = (n + cols - 1) / cols;
+    Canvas sheet(cols * (tileW + pad) + pad, headH + rows * (tileH + labelH + pad) + pad, {18, 22, 32});
+    sheet.text(pad, 8, "PHYSICS GYM CONTACT SHEET: " + cap.scene + "   PASSED=" + (passed ? "TRUE" : "FALSE") + "  SCORE=" + fmtNum(score, 3), {230, 235, 245}, 2);
+
+    // world -> tile transform, preserve aspect
+    const double wx = std::max(1e-9, cap.xmax - cap.xmin), wy = std::max(1e-9, cap.ymax - cap.ymin);
+    const double scale = std::min((tileW - 16) / wx, (tileH - 16) / wy);
+    const double ox = (tileW - wx * scale) * 0.5, oy = (tileH - wy * scale) * 0.5;
+
+    for (int i = 0; i < n; ++i) {
+        const Snap& sn = cap.snaps[static_cast<size_t>(i)];
+        Canvas tile(tileW, tileH, {24, 30, 44});
+        auto tx = [&](double x) { return ox + (x - cap.xmin) * scale; };
+        auto ty = [&](double y) { return tileH - (oy + (y - cap.ymin) * scale); };
+        for (const auto& pr : sn.prims) {
+            if (pr.kind == 0 && pr.pts.size() == 2) {
+                tile.line(tx(pr.pts[0].first), ty(pr.pts[0].second), tx(pr.pts[1].first), ty(pr.pts[1].second), pr.color);
+            } else if (pr.kind == 1 || pr.kind == 3) {
+                if (pr.kind == 1) tile.fillCircle(tx(pr.pts[0].first), ty(pr.pts[0].second), pr.radius, pr.color);
+                else {
+                    for (int k = 0; k < 24; ++k) {
+                        const double a0 = k * 6.283185307 / 24, a1 = (k + 1) * 6.283185307 / 24;
+                        tile.line(tx(pr.pts[0].first) + pr.radius * std::cos(a0), ty(pr.pts[0].second) + pr.radius * std::sin(a0),
+                                  tx(pr.pts[0].first) + pr.radius * std::cos(a1), ty(pr.pts[0].second) + pr.radius * std::sin(a1), pr.color);
+                    }
+                }
+            } else if (pr.kind == 2) {
+                std::vector<std::pair<double, double>> pts;
+                for (const auto& q : pr.pts) pts.push_back({tx(q.first), ty(q.second)});
+                tile.fillPolygon(pts, pr.color);
+                tile.polygonOutline(pts, {15, 20, 30});
+            }
+        }
+        tile.rectOutline(0, 0, tileW, tileH, {70, 80, 100});
+        const int cx = pad + (i % cols) * (tileW + pad);
+        const int cy = headH + pad + (i / cols) * (tileH + labelH + pad);
+        sheet.blit(tile, cx, cy);
+        sheet.text(cx + 2, cy + tileH + 4, "FRAME " + std::to_string(sn.frame), {255, 214, 90}, 1);
+        for (size_t k = 0; k < sn.lines.size() && k < 2; ++k) {
+            sheet.text(cx + 2, cy + tileH + 16 + static_cast<int>(k) * 10, sn.lines[k], {170, 215, 255}, 1);
+        }
+        if (!cap.paramText.empty()) {
+            // params line, clipped to the tile width so neighbouring tiles never overlap
+            const size_t maxChars = static_cast<size_t>((tileW - 4) / 6);
+            sheet.text(cx + 2, cy + tileH + 36, cap.paramText.substr(0, maxChars), {150, 165, 190}, 1);
+        }
+    }
+    return writePngRGB(path, sheet);
+}
+
+Json evaluateConfig(const Json& config, int index, const RunOutputs* outs, Json* artifactsOut) {
     if (!config.isObject()) throw std::runtime_error("each config must be a JSON object");
     const Json* sceneJ = config.find("scene");
     if (!sceneJ || !sceneJ->isString()) throw std::runtime_error("config is missing string field 'scene'");
@@ -608,8 +1835,9 @@ Json evaluateConfig(const Json& config) {
     const SceneSpec* spec = findSpec(id);
     if (!spec) throw std::runtime_error("unknown scene '" + id + "'");
     for (const auto& kv : config.members()) {
-        if (kv.first != "scene" && kv.first != "params" && kv.first != "id" && kv.first != "label") {
-            throw std::runtime_error("unknown config field '" + kv.first + "' (use 'scene' and 'params')");
+        if (kv.first != "scene" && kv.first != "params" && kv.first != "id" && kv.first != "label" &&
+            kv.first != "frames" && kv.first != "csv_out") {
+            throw std::runtime_error("unknown config field '" + kv.first + "' (use 'scene', 'params', 'frames', 'csv_out')");
         }
     }
     Params p;
@@ -617,14 +1845,103 @@ Json evaluateConfig(const Json& config) {
     p.obj = config.find("params");
     p.validate();
 
+    CaptureCtx cap;
+    cap.scene = id;
+    if (outs && !outs->renderDir.empty()) cap.render = true;
+    std::string csvTarget;
+    if (outs && !outs->csvDir.empty()) {
+        csvTarget = outs->csvDir;
+        cap.csv = true;
+    }
+    if (const Json* co = config.find("csv_out")) {
+        if (!co->isString()) throw std::runtime_error("'csv_out' must be a string path");
+        csvTarget = co->asString();
+        cap.csv = true;
+        cap.csvDirIsFile = true;
+    }
+    if (const Json* fr = config.find("frames")) {
+        if (!fr->isArray()) throw std::runtime_error("'frames' must be an array of frame indices");
+        for (const auto& v : fr->items()) {
+            if (!v.isNumber() || v.asNumber() < 0 || std::floor(v.asNumber()) != v.asNumber())
+                throw std::runtime_error("'frames' entries must be integers >= 0");
+            cap.frames.push_back(static_cast<int>(v.asNumber()));
+        }
+    }
+    // Resolve capture frames: explicit list, otherwise 6 evenly spaced frames across the rollout.
+    // Total frames is derived from duration/dt of the scene (approximate for scenes with fixed dt).
+    {
+        double dur = 0.0, dt = 1.0 / 60.0;
+        auto getNum = [&](const char* name, double def) {
+            if (p.obj) { const Json* v = p.obj->find(name); if (v && v->isNumber()) return v->asNumber(); }
+            return def;
+        };
+        if (id == "glider_aero") { dur = getNum("duration_s", 1.5); dt = getNum("dt", 1.0 / 60.0); }
+        else if (id == "grass_field") { dur = getNum("duration_s", 0.5); dt = getNum("dt", 1.0 / 60.0); }
+        else if (id == "vehicle_suspension") { dur = getNum("duration_s", 2.5); }
+        else if (id == "nested_fracture") { dur = getNum("duration_s", 5.0); }
+        else if (id == "cloth_3d") { dur = getNum("duration_s", 3.0); }
+        else if (id == "rigid_stack_2d") { dur = getNum("duration_s", 3.0); }
+        else if (id == "fluid_sph") { dur = getNum("duration_s", 3.0); dt = getNum("dt", 1.0 / 120.0); }
+        else if (id == "flip_3d") { dur = getNum("duration_s", 1.0); }
+        else if (id == "mpm_2d") { dur = getNum("duration_s", 1.5); dt = getNum("dt", 2.0e-4); }
+        else if (id == "softbody_tet") { dur = getNum("duration_s", 2.0); }
+        else if (id == "cosserat_rod") { dur = getNum("duration_s", 3.0); }
+        else { dur = getNum("duration_s", 4.0); }
+        cap.totalFrames = frameCount(dur, dt);
+        if (!cap.frames.empty()) {
+            for (int f : cap.frames) cap.selected.push_back(std::min(f, cap.totalFrames));
+        } else {
+            for (int k = 0; k < 6; ++k) {
+                int f = (cap.totalFrames <= 1) ? 1 : 1 + static_cast<int>(std::lround(static_cast<double>(k) * (cap.totalFrames - 1) / 5.0));
+                cap.selected.push_back(f);
+            }
+        }
+        std::sort(cap.selected.begin(), cap.selected.end());
+        cap.selected.erase(std::unique(cap.selected.begin(), cap.selected.end()), cap.selected.end());
+    }
+
     bool passed = false;
     Json metrics;
-    if (id == "glider_aero") metrics = runGlider(p, passed);
-    else if (id == "grass_field") metrics = runGrass(p, passed);
-    else if (id == "vehicle_suspension") metrics = runVehicle(p, passed);
-    else if (id == "nested_fracture") metrics = runFracture(p, passed);
-    else if (id == "cloth_3d") metrics = runCloth(p, passed);
-    else metrics = runStack(p, passed);
+    gCap = &cap;
+    try {
+        if (id == "glider_aero") metrics = runGlider(p, passed);
+        else if (id == "grass_field") metrics = runGrass(p, passed);
+        else if (id == "vehicle_suspension") metrics = runVehicle(p, passed);
+        else if (id == "nested_fracture") metrics = runFracture(p, passed);
+        else if (id == "cloth_3d") metrics = runCloth(p, passed);
+        else if (id == "rigid_stack_2d") metrics = runStack(p, passed);
+        else if (id == "fluid_sph") metrics = runFluidSph(p, passed);
+        else if (id == "flip_3d") metrics = runFlip3d(p, passed);
+        else if (id == "mpm_2d") metrics = runMpm2d(p, passed);
+        else if (id == "softbody_tet") metrics = runSoftbodyTet(p, passed);
+        else if (id == "cosserat_rod") metrics = runCosserat(p, passed);
+        else metrics = runStack3D(p, passed);
+    } catch (...) {
+        gCap = nullptr;
+        throw;
+    }
+    gCap = nullptr;
+
+    const double score = metrics.find("score")->asNumber();
+    Json warnings = Json::makeArray();
+    const bool lowScore = passed && score < 0.5;
+    if (lowScore) {
+        warnings.push(Json::makeString("low_score_warning: scene '" + id + "' passed but score " + fmtNum(score, 3) +
+                                       " < 0.5; inspect metrics (penetration / deformation / drift) before trusting this result"));
+    }
+    if (const Json* pen = metrics.find("max_frame_penetration_m")) {
+        if (pen->asNumber() > 0.05) {
+            warnings.push(Json::makeString("penetration: max_frame_penetration_m = " + fmtNum(pen->asNumber(), 4) + " m exceeds 0.05 m"));
+        }
+    }
+    if (id == "cloth_3d") {
+        const Json* mn = metrics.find("min_capsule_clearance_m");
+        const Json* fn = metrics.find("final_capsule_clearance_m");
+        if (mn && fn && mn->asNumber() < -1e-4 && fn->asNumber() >= -1e-4) {
+            warnings.push(Json::makeString("cloth penetrated the capsule mid-rollout (min clearance " + fmtNum(mn->asNumber(), 4) +
+                                           " m) although the final frame recovered"));
+        }
+    }
 
     Json rep = Json::makeObject();
     rep.set("scene", Json::makeString(id));
@@ -633,10 +1950,57 @@ Json evaluateConfig(const Json& config) {
     rep.set("metrics", metrics);
     rep.set("score", *metrics.find("score"));
     rep.set("passed", Json::makeBool(passed));
+    rep.set("low_score_warning", Json::makeBool(lowScore));
+    rep.set("warnings", warnings);
+
+    // Artifacts
+    Json arts = Json::makeObject();
+    const std::string stem = safeName(id) + "_" + std::to_string(index);
+    if (cap.render) {
+        makeDir(outs->renderDir);
+        const std::string path = outs->renderDir + "/" + stem + "_contact.png";
+        std::string pt;
+        const Json resolved = resolvedParams(p);
+        for (const auto& kv : resolved.members()) {
+            if (!pt.empty()) pt += " ";
+            pt += kv.first + "=" + (kv.second.isString() ? kv.second.asString() : fmtNum(kv.second.asNumber(), 3));
+        }
+        cap.paramText = pt;
+        if (cap.snaps.empty()) {
+            warnings.push(Json::makeString("render: scene '" + id + "' produced no snapshots"));
+            rep.set("warnings", warnings);
+        } else if (writeContactSheet(cap, path, passed, score)) {
+            arts.set("contact_sheet", Json::makeString(path));
+        } else {
+            throw std::runtime_error("cannot write contact sheet '" + path + "'");
+        }
+    }
+    if (cap.csv) {
+        std::string path;
+        if (cap.csvDirIsFile) {
+            path = csvTarget;
+            const size_t slash = path.find_last_of('/');
+            if (slash != std::string::npos) makeDir(path.substr(0, slash));
+        } else {
+            makeDir(csvTarget);
+            path = csvTarget + "/" + stem + ".csv";
+        }
+        std::ofstream f(path, std::ios::binary);
+        if (!f) throw std::runtime_error("cannot write CSV '" + path + "'");
+        f << cap.csvHeader << "\n";
+        for (const auto& r : cap.csvRows) f << r << "\n";
+        arts.set("csv", Json::makeString(path));
+    }
+    if (!arts.members().empty()) rep.set("artifacts", arts);
+    if (artifactsOut) *artifactsOut = arts;
     return rep;
 }
 
-GymRunResult evaluateDocument(const Json& doc) {
+Json evaluateConfig(const Json& config) {
+    return evaluateConfig(config, 0, nullptr, nullptr);
+}
+
+GymRunResult evaluateDocument(const Json& doc, const RunOutputs& outs) {
     GymRunResult res;
     if (doc.isArray()) {
         Json out = Json::makeObject();
@@ -644,11 +2008,13 @@ GymRunResult evaluateDocument(const Json& doc) {
         out.set("batch", Json::makeBool(true));
         Json results = Json::makeArray();
         int passedCount = 0;
+        int warnCount = 0;
         int idx = 0;
         for (const auto& c : doc.items()) {
             try {
-                Json r = evaluateConfig(c);
+                Json r = evaluateConfig(c, idx, &outs, nullptr);
                 if (r.find("passed")->asBool()) ++passedCount;
+                if (r.find("low_score_warning")->asBool()) ++warnCount;
                 results.push(r);
             } catch (const std::runtime_error& e) {
                 throw std::runtime_error("config[" + std::to_string(idx) + "]: " + e.what());
@@ -658,13 +2024,14 @@ GymRunResult evaluateDocument(const Json& doc) {
         const int n = static_cast<int>(doc.items().size());
         out.set("count", Json::makeNumber(n));
         out.set("passed_count", Json::makeNumber(passedCount));
+        out.set("low_score_warning_count", Json::makeNumber(warnCount));
         out.set("all_passed", Json::makeBool(passedCount == n));
         out.set("results", results);
         res.report = out;
         res.exitCode = (passedCount == n) ? 0 : 2;
         return res;
     }
-    Json r = evaluateConfig(doc);
+    Json r = evaluateConfig(doc, 0, &outs, nullptr);
     const bool ok = r.find("passed")->asBool();
     Json out = Json::makeObject();
     out.set("tool", Json::makeString("physics_gym"));
@@ -675,10 +2042,14 @@ GymRunResult evaluateDocument(const Json& doc) {
     return res;
 }
 
-GymRunResult evaluateText(const std::string& text) {
+GymRunResult evaluateDocument(const Json& doc) {
+    return evaluateDocument(doc, RunOutputs{});
+}
+
+GymRunResult evaluateText(const std::string& text, const RunOutputs& outs) {
     try {
         Json doc = Json::parse(text);
-        return evaluateDocument(doc);
+        return evaluateDocument(doc, outs);
     } catch (const JsonError& e) {
         GymRunResult r;
         r.report = errorJson(std::string("invalid JSON: ") + e.what());
@@ -690,6 +2061,10 @@ GymRunResult evaluateText(const std::string& text) {
         r.exitCode = 1;
         return r;
     }
+}
+
+GymRunResult evaluateText(const std::string& text) {
+    return evaluateText(text, RunOutputs{});
 }
 
 } // namespace mphys_gym

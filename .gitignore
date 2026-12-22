@@ -14,3 +14,6 @@ cmake-build-*/
 .idea/
 .DS_Store
 *.swp
+gym_out/
+gym_test_csv/
+gym_test_render/
