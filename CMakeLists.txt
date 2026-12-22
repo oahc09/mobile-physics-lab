@@ -26,6 +26,7 @@ else()
 endif()
 
 option(MPHYS_BUILD_TESTS    "Build automated tests" ON)
+option(MPHYS_BUILD_GYM      "Build Sim-in-the-Loop Physics Gym extension + headless JSON CLI" ON)
 option(MPHYS_BUILD_EXT_GLTF "Build reusable glTF/GLB extension mphys_ext_gltf" ON)
 option(MPHYS_BUILD_EXT_VAT  "Build mobile VAT baker/exporter extension mphys_ext_vat" ON)
 if(DEFINED MPHYS_BUILD_VIS)
@@ -99,6 +100,10 @@ if(MPHYS_BUILD_EXT_VAT)
     add_subdirectory(extensions/vat)
 endif()
 
+if(MPHYS_BUILD_GYM)
+    add_subdirectory(extensions/gym)
+endif()
+
 if(MPHYS_BUILD_EXT_RENDERER OR MPHYS_BUILD_SAMPLES)
     add_subdirectory(extensions/renderer)
 endif()
@@ -110,6 +115,13 @@ if(MPHYS_BUILD_SAMPLES AND TARGET mphys_ext_renderer_sdl3 AND TARGET mphys_ext_g
     add_subdirectory(samples)
 elseif(MPHYS_BUILD_SAMPLES)
     message(STATUS "samples require MPHYS_BUILD_EXT_RENDERER (+SDL3) and MPHYS_BUILD_EXT_GLTF: skipping 'physics_vis'")
+endif()
+
+# ============================================================================
+# 3b. Physics Gym CLI (headless, zero SDL3/ImGui; also built for Android NDK)
+# ============================================================================
+if(MPHYS_BUILD_GYM AND TARGET mphys_ext_gym)
+    add_subdirectory(samples/physics_gym)
 endif()
 
 # ============================================================================

@@ -1,0 +1,10 @@
+{
+  "scene": "glider_aero",
+  "params": {
+    "pitch_trim_deg": 0.8,
+    "wind_x": -1.5,
+    "thermal_updraft": 4.2,
+    "initial_speed": 12.5,
+    "duration_s": 1.5
+  }
+}

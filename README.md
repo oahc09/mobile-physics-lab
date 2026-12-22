@@ -29,6 +29,45 @@
 | 业务补齐 3 | 480Hz（8 子步）4 轮射线车辆悬挂 + 防倾杆 + 饱和轮胎摩擦 | `vehicle_suspension.hpp/.cpp` | `test_vehicle_fracture` (4/4) | Scene 20 |
 | 业务补齐 4 | 离线预破碎（体积守恒 + 内外双材质/UV）+ 简化凸包代理 + 多级嵌套 Cluster 冲量解绑 | `fracture.hpp/.cpp` | `test_vehicle_fracture` (4/4) | Scene 21 |
 
+
+## Physics Gym (Sim-in-the-Loop JSON CLI)
+
+零 SDL3 / ImGui 依赖的无头确定性评估工具，供 CI、强化学习与 Agent 闭环调用：
+- `extensions/gym/`：`mphys_ext_gym`（`mphys::ext_gym`），含零第三方依赖 JSON 解析/序列化 `json_lite` 与场景注册表、rollout 执行器 `physics_gym`。
+- `samples/physics_gym/main.cpp`：命令行工具 `physics_gym`，开关 `MPHYS_BUILD_GYM`（默认 ON），Android NDK `arm64-v8a` 亦可交叉编译。
+
+```bash
+./build/physics_gym --list                                                   # 列出 6 个场景、参数 schema、默认值与指标
+./build/physics_gym --config samples/physics_gym/configs/single_glider.json   # 单场景评估
+./build/physics_gym --config samples/physics_gym/configs/sweep_vehicle_substeps.json  # 批量参数扫描
+echo '{"scene":"rigid_stack_2d","params":{"solver":"pgs"}}' | ./build/physics_gym --stdin --compact
+./build/physics_gym --config samples/physics_gym/configs/single_glider.json --out /tmp/report.json
+```
+
+返回码：`0` = 全部 `passed == true`；`2` = 存在 `passed == false`；`1` = 非法 JSON / 未知场景 / 非法参数（stdout 输出 `{"ok": false, "error": ..., "exit_code": 1}`）。
+
+内置 6 个评估场景：`glider_aero`、`grass_field`、`vehicle_suspension`、`nested_fracture`、`cloth_3d`、`rigid_stack_2d`。
+
+批量扫描输出样例（`sweep_vehicle_substeps.json`，退出码 2）：
+
+```json
+{
+  "all_passed": false,
+  "batch": true,
+  "count": 2,
+  "passed_count": 1,
+  "results": [
+    { "label": "480Hz (8 substeps)", "scene": "vehicle_suspension",
+      "metrics": { "max_chassis_y_m": 1.1677, "max_vertical_accel": 234.986, "stable": true }, "passed": true },
+    { "label": "60Hz (1 substep)", "scene": "vehicle_suspension",
+      "metrics": { "max_chassis_y_m": 12.6533, "max_vertical_accel": 711.635, "stable": false }, "passed": false }
+  ],
+  "tool": "physics_gym"
+}
+```
+
+自动化测试：`tests/test_physics_gym.cpp`（`ctest` 中的 `test_physics_gym`）。
+
 ## 完整目录结构
 
 ```text

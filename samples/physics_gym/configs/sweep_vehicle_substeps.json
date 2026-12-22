@@ -1,0 +1,12 @@
+[
+  {
+    "scene": "vehicle_suspension",
+    "label": "480Hz (8 substeps)",
+    "params": { "substeps": 8, "spring_k": 1400000, "damper_c": 65000, "duration_s": 2.5 }
+  },
+  {
+    "scene": "vehicle_suspension",
+    "label": "60Hz (1 substep)",
+    "params": { "substeps": 1, "spring_k": 1400000, "damper_c": 65000, "duration_s": 2.5 }
+  }
+]
