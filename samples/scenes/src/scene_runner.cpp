@@ -135,6 +135,17 @@ struct Stack3DRun {
 
 } // namespace
 
+struct TexAsset {
+    mphys_asset::AssetModel model;
+    bool ok = false;
+};
+
+bool loadTexAsset(const std::string& file, TexAsset& a);
+int pushAssetTexture(FrameSnapshot& snap, const TexAsset& a);
+struct MeshXform;
+void appendAssetMesh(ViewportPanel& vp, const TexAsset& a, int texId, const MeshXform& xf,
+                     ColorRGBA tint, float spec, float shin, bool alphaBlend);
+
 struct SceneRunner::State {
     // Scene 1: 2D 100:1 stack (PGS, TGS, AVBD)
     std::vector<Stack2DRun> s1;
@@ -256,6 +267,13 @@ struct SceneRunner::State {
     // Scene 21 (Gap 4: Multi-Level Nested Rigid Fracture + Dual Materials)
     std::unique_ptr<mphys::NestedFractureWorld> s21Fracture;
 
+    // Textured glTF assets for Scenes 14-21
+    TexAsset aPedestal, aWax, aWaveTank, aCliff, aLabDish;
+    TexAsset aGlider, aValley, aBoulder, aMeadow, aBlade;
+    TexAsset aChassis, aWheel, aRoad, aStone, aCut, aImpactor, aFracGround;
+    TexAsset aBump;
+    bool texAssetsLoaded = false;
+
     // Scene 22: External --gltf model preview
     mphys_asset::AssetModel extModel;
     mphys::AABB3D extBounds{};
@@ -307,7 +325,7 @@ struct SceneRunner::State {
         float mcIsoLevel = 0.58f;
         float mcCurlSpeed = 0.85f;
         float mcCurlFreq = 1.45f;
-        bool  mcShowWireframe = true;
+        bool  mcShowWireframe = false;  // wire overlay off by default so the wax texture/highlight is visible
         bool  mcShowSolid = true;
 
         float flipRatio = 0.92f;
@@ -510,7 +528,29 @@ void SceneRunner::adjustCamera(float dYaw, float dPitch) {
     camPitchOffset_ = std::max(-0.8f, std::min(0.8f, camPitchOffset_ + dPitch));
 }
 
+
 void SceneRunner::reset() {
+    if (!state_->texAssetsLoaded) {
+        state_->texAssetsLoaded = true;
+        loadTexAsset("exhibit_pedestal.glb", state_->aPedestal);
+        loadTexAsset("viscous_wax.glb", state_->aWax);
+        loadTexAsset("wave_tank.glb", state_->aWaveTank);
+        loadTexAsset("cliff_terrace.glb", state_->aCliff);
+        loadTexAsset("lab_dish.glb", state_->aLabDish);
+        loadTexAsset("glider_aircraft.glb", state_->aGlider);
+        loadTexAsset("valley_terrain.glb", state_->aValley);
+        loadTexAsset("meadow_boulder.glb", state_->aBoulder);
+        loadTexAsset("meadow_ground.glb", state_->aMeadow);
+        loadTexAsset("grass_blade.glb", state_->aBlade);
+        loadTexAsset("offroad_chassis.glb", state_->aChassis);
+        loadTexAsset("offroad_wheel.glb", state_->aWheel);
+        loadTexAsset("road_speedbump.glb", state_->aRoad);
+        loadTexAsset("speedbump_stripes.glb", state_->aBump);
+        loadTexAsset("fracture_outer_stone.glb", state_->aStone);
+        loadTexAsset("fracture_inner_cut.glb", state_->aCut);
+        loadTexAsset("steel_impactor.glb", state_->aImpactor);
+        loadTexAsset("fracture_ground.glb", state_->aFracGround);
+    }
     frame_ = 0;
 
     // Scene 1
@@ -1056,6 +1096,66 @@ void SceneRunner::step(double dt) {
         state_->s20Vehicle->step(dt);
     } else if (sceneId_ == 21 && state_->s21Fracture) {
         state_->s21Fracture->step(dt);
+    }
+}
+
+
+// ---------------- textured glTF instance helpers (Scenes 14-21) ----------------
+
+bool loadTexAsset(const std::string& file, TexAsset& a) {
+    a.model = mphys_asset::AssetModel{};
+    std::string err;
+    a.ok = mphys_asset::loadGltfModel(resolveModelsDir() + "/" + file, a.model, &err) && !a.model.meshes.empty();
+    return a.ok;
+}
+
+// Register the asset's first texture in the snapshot; returns texture id (or -1).
+int pushAssetTexture(FrameSnapshot& snap, const TexAsset& a) {
+    if (!a.ok || a.model.textures.empty()) return -1;
+    const auto& t = a.model.textures[0];
+    snap.textures.push_back({t.width, t.height, t.rgba});
+    return static_cast<int>(snap.textures.size()) - 1;
+}
+
+struct MeshXform {
+    mphys::Vec3 pos{0.0, 0.0, 0.0};
+    mphys::Quat rot = mphys::Quat::identity();
+    mphys::Vec3 scale{1.0, 1.0, 1.0};
+    mphys::Vec3 offset{0.0, 0.0, 0.0}; // local offset applied before rotation
+};
+
+void appendAssetMesh(ViewportPanel& vp, const TexAsset& a, int texId, const MeshXform& xf,
+                     ColorRGBA tint = {255, 255, 255, 255}, float spec = 0.28f, float shin = 28.0f,
+                     bool alphaBlend = false) {
+    if (!a.ok) return;
+    for (const auto& m : a.model.meshes) {
+        TexturedMeshDraw dm;
+        dm.positions.resize(m.positions.size());
+        dm.normals.resize(m.normals.size());
+        dm.uvs.reserve(m.uvs.size());
+        for (size_t i = 0; i < m.positions.size(); ++i) {
+            mphys::Vec3 lp{(m.positions[i].x + xf.offset.x) * xf.scale.x,
+                           (m.positions[i].y + xf.offset.y) * xf.scale.y,
+                           (m.positions[i].z + xf.offset.z) * xf.scale.z};
+            mphys::Vec3 wp = xf.pos + xf.rot.rotate(lp);
+            dm.positions[i] = {static_cast<float>(wp.x), static_cast<float>(wp.y), static_cast<float>(wp.z)};
+            if (i < m.normals.size()) {
+                mphys::Vec3 ln{m.normals[i].x / xf.scale.x, m.normals[i].y / xf.scale.y, m.normals[i].z / xf.scale.z};
+                mphys::Vec3 wn = xf.rot.rotate(ln).normalized();
+                dm.normals[i] = {static_cast<float>(wn.x), static_cast<float>(wn.y), static_cast<float>(wn.z)};
+            } else {
+                dm.normals[i] = {0.0f, 1.0f, 0.0f};
+            }
+        }
+        for (const auto& u : m.uvs) dm.uvs.push_back({u.u, u.v});
+        dm.indices = m.indices;
+        dm.textureId = texId;
+        dm.tint = tint;
+        dm.specStrength = spec;
+        dm.shininess = shin;
+        dm.doubleSided = m.doubleSided;
+        dm.alphaBlend = alphaBlend;
+        vp.texturedMeshes.push_back(std::move(dm));
     }
 }
 
@@ -2198,25 +2298,41 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
         vp.title = "Divergence-Free Curl-Noise + 256-Case Marching Cubes [F=Wire]";
         vp.is3D = true;
-        vp.groundY = -1.10f;
-        vp.drawGroundGrid3D = true;
-        vp.cam3D.target = {0.0f, 0.0f, 0.0f};
+        vp.groundY = -1.45f;
+        vp.drawGroundGrid3D = false;
+        vp.cam3D.target = {0.0f, -0.15f, 0.0f};
         vp.cam3D.yawRad = 0.62f + static_cast<float>(frame_) * 0.012f + camYawOffset_;
         vp.cam3D.pitchRad = 0.28f + camPitchOffset_;
         vp.cam3D.distance = 3.15f;
         vp.cam3D.fovDeg = 42.0f;
 
+        const int waxTex = pushAssetTexture(snap, state_->aWax);
+        const int pedTex = pushAssetTexture(snap, state_->aPedestal);
+        // Textured exhibit pedestal under the viscous blob
+        {
+            MeshXform xf;
+            appendAssetMesh(vp, state_->aPedestal, pedTex, xf, {255, 255, 255, 255}, 0.55f, 64.0f);
+        }
+        // Dark studio floor disc ring around the pedestal
         const auto& m = state_->s14Mesh;
         if (state_->params.mcShowSolid && !m.indices.empty()) {
             TexturedMeshDraw dm;
             dm.positions.reserve(m.positions.size());
             dm.normals.reserve(m.normals.size());
-            dm.uvs.resize(m.positions.size(), {0.5f, 0.5f});
-            for (const auto& p : m.positions) dm.positions.push_back({static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)});
+            for (const auto& p : m.positions) {
+                dm.positions.push_back({static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)});
+                // spherical UV projection for the wax texture
+                const double r = std::max(1e-6, p.len());
+                const double u = 0.5 + std::atan2(p.z, p.x) / (2.0 * mphys::kPi);
+                const double v = 0.5 - std::asin(std::clamp(p.y / r, -1.0, 1.0)) / mphys::kPi;
+                dm.uvs.push_back({static_cast<float>(u), static_cast<float>(v)});
+            }
             for (const auto& n : m.normals)   dm.normals.push_back({static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z)});
             dm.indices = m.indices;
-            dm.textureId = -1;
-            dm.tint = {242, 134, 92, 255}; // Sculpted warm coral-amber wax
+            dm.textureId = waxTex;
+            dm.tint = {255, 236, 222, 255}; // Sculpted warm coral-amber wax
+            dm.specStrength = 0.85f;       // glossy wet wax highlight
+            dm.shininess = 72.0f;
             dm.doubleSided = true;
             vp.texturedMeshes.push_back(std::move(dm));
         }
@@ -2260,8 +2376,16 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         vp.cam3D.target = {lx * 0.5f, ly * 0.36f, lz * 0.5f};
         vp.cam3D.yawRad = 0.42f + camYawOffset_;
         vp.cam3D.pitchRad = 0.30f + camPitchOffset_;
-        vp.cam3D.distance = 4.35f;
+        vp.cam3D.distance = 4.75f;
         vp.cam3D.fovDeg = 42.0f;
+
+        // Textured tiled stone/porcelain wave tank (floor, back wall, side walls, front lip)
+        {
+            const int tankTex = pushAssetTexture(snap, state_->aWaveTank);
+            MeshXform xf;
+            xf.scale = {lx / 3.0f, ly / 1.8f, lz / 1.5f};
+            appendAssetMesh(vp, state_->aWaveTank, tankTex, xf, {255, 255, 255, 255}, 0.35f, 40.0f);
+        }
 
         // Glass tank wireframe outline
         Float3 c[8] = {
@@ -2365,8 +2489,11 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
                     tm.indices.push_back(b); tm.indices.push_back(c); tm.indices.push_back(d);
                 }
             }
-            tm.textureId = -1;
-            tm.tint = {104, 124, 118, 255}; // Slate-moss terraced canyon rock
+            tm.textureId = pushAssetTexture(snap, state_->aCliff);
+            for (auto& uv : tm.uvs) { uv.x *= 3.0f; uv.y *= 3.0f; }
+            tm.tint = {235, 235, 230, 255}; // Wet mossy canyon rock texture
+            tm.specStrength = 0.30f;
+            tm.shininess = 36.0f;
             tm.doubleSided = true;
             vp.texturedMeshes.push_back(std::move(tm));
         }
@@ -2430,38 +2557,123 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         ViewportPanel vp;
         vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
         vp.title = "Akinci 2013 Cohesion + Curvature + Wall Adhesion SPH";
-        vp.is3D = false;
-        vp.cam2DCenter = {0.0f, 0.72f};
-        vp.cam2DViewHeight = 1.95f;
-        vp.drawGrid2D = true;
+        vp.is3D = true;
+        vp.groundY = -0.2f;
+        vp.drawGroundGrid3D = false;
+        vp.cam3D.target = {0.0f, 0.26f, 0.0f};
+        vp.cam3D.yawRad = 0.38f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.20f + camPitchOffset_;
+        vp.cam3D.distance = 2.15f;
+        vp.cam3D.fovDeg = 40.0f;
 
         const auto& cfg = state_->s17Droplet->config();
         const float wl = static_cast<float>(cfg.wellLeft);
         const float wr = static_cast<float>(cfg.wellRight);
         const float wb = static_cast<float>(cfg.wellBottom);
-        const float wt = static_cast<float>(cfg.wellTop);
+        const float zf = 0.34f; // half depth of the extruded well slice
 
-        // Microplate glass well walls (thick translucent slate-blue side & bottom blocks)
-        vp.boxes2D.push_back({{wl - 0.07f, 0.5f * (wb + wt)}, {0.07f, 0.5f * (wt - wb)}, 0.0f, {54, 74, 102, 230}, {120, 165, 215, 255}});
-        vp.boxes2D.push_back({{wr + 0.07f, 0.5f * (wb + wt)}, {0.07f, 0.5f * (wt - wb)}, 0.0f, {54, 74, 102, 230}, {120, 165, 215, 255}});
-        vp.boxes2D.push_back({{0.0f, wb - 0.06f}, {0.5f * (wr - wl) + 0.14f, 0.06f}, 0.0f, {54, 74, 102, 230}, {120, 165, 215, 255}});
+        const int dishTex = pushAssetTexture(snap, state_->aLabDish);
+        // Frosted glass lab base + graduated back scale plate
+        {
+            MeshXform xf;
+            xf.pos = {0.0, static_cast<double>(wb), 0.0};
+            xf.scale = {1.0, 1.0, 1.0};
+            appendAssetMesh(vp, state_->aLabDish, dishTex, xf, {255, 255, 255, 255}, 0.45f, 56.0f);
+        }
+        auto glassBox = [&](Float3 c, Float3 h, ColorRGBA tint, float alpha) {
+            MeshXform xf;
+            (void)alpha;
+            // unit cube from lab? draw as textured box via scaled... use simple mesh: build box inline
+            TexturedMeshDraw dm;
+            const float hx = h.x, hy = h.y, hz = h.z;
+            const Float3 cc[8] = {{c.x-hx,c.y-hy,c.z-hz},{c.x+hx,c.y-hy,c.z-hz},{c.x+hx,c.y+hy,c.z-hz},{c.x-hx,c.y+hy,c.z-hz},
+                                  {c.x-hx,c.y-hy,c.z+hz},{c.x+hx,c.y-hy,c.z+hz},{c.x+hx,c.y+hy,c.z+hz},{c.x-hx,c.y+hy,c.z+hz}};
+            const int faces[6][4] = {{4,5,6,7},{1,0,3,2},{3,7,6,2},{0,1,5,4},{5,1,2,6},{0,4,7,3}};
+            const Float3 fn[6] = {{0,0,1},{0,0,-1},{0,1,0},{0,-1,0},{1,0,0},{-1,0,0}};
+            for (int f = 0; f < 6; ++f) {
+                const uint32_t b = static_cast<uint32_t>(dm.positions.size());
+                for (int k = 0; k < 4; ++k) {
+                    dm.positions.push_back(cc[faces[f][k]]);
+                    dm.normals.push_back(fn[f]);
+                }
+                dm.uvs.push_back({0.0f, 0.5f}); dm.uvs.push_back({1.0f, 0.5f});
+                dm.uvs.push_back({1.0f, 0.0f}); dm.uvs.push_back({0.0f, 0.0f});
+                dm.indices.insert(dm.indices.end(), {b, b + 1, b + 2, b, b + 2, b + 3});
+            }
+            dm.textureId = dishTex;
+            dm.tint = tint;
+            dm.alphaBlend = tint.a < 250;
+            dm.doubleSided = true;
+            dm.specStrength = 0.6f;
+            dm.shininess = 80.0f;
+            vp.texturedMeshes.push_back(std::move(dm));
+        };
+        // Glass well: bottom slab + two side walls, extruded in z; front open for viewing
+        glassBox({0.0f, wb - 0.05f, 0.0f}, {0.5f * (wr - wl) + 0.12f, 0.05f, zf + 0.08f}, {225, 238, 246, 255}, 1.0f);
+        // visual glass walls: capped below the tall physics ceiling so the liquid meniscus stays readable
+        const float wallTopVis = wb + 0.62f;
+        glassBox({wl - 0.06f, 0.5f * (wb + wallTopVis), 0.0f}, {0.06f, 0.5f * (wallTopVis - wb), zf + 0.08f}, {190, 225, 245, 80}, 1.0f);
+        glassBox({wr + 0.06f, 0.5f * (wb + wallTopVis), 0.0f}, {0.06f, 0.5f * (wallTopVis - wb), zf + 0.08f}, {190, 225, 245, 80}, 1.0f);
+        glassBox({0.0f, 0.5f * (wb + wallTopVis), -zf - 0.05f}, {0.5f * (wr - wl) + 0.12f, 0.5f * (wallTopVis - wb), 0.04f}, {200, 228, 244, 70}, 1.0f);
+        // Pipette nozzle
+        glassBox({0.0f, wallTopVis + 0.22f, 0.0f}, {0.05f, 0.10f, 0.05f}, {170, 180, 190, 255}, 1.0f);
 
-        // Pipette nozzle at top center
-        vp.boxes2D.push_back({{0.0f, wt + 0.08f}, {0.055f, 0.10f}, 0.0f, {165, 185, 208, 230}, {220, 235, 250, 255}});
-
-        // Fluid particles (Akinci SPH)
-        for (const auto& p : state_->s17Droplet->particles()) {
-            const float nearWall = static_cast<float>(std::min(p.pos.x - cfg.wellLeft, cfg.wellRight - p.pos.x));
-            const bool climbing = (nearWall < 0.14f);
-            ColorRGBA fill = climbing ? ColorRGBA{125, 226, 255, 240} : ColorRGBA{46, 178, 242, 235};
-            vp.circles2D.push_back({{static_cast<float>(p.pos.x), static_cast<float>(p.pos.y)}, 0.038f, fill, {185, 242, 255, 210}});
+        // Fluid: reconstruct a smooth extruded liquid column from the 2D SPH particles
+        // (per-column surface height), with a glossy top surface and rounded front face.
+        {
+            const int cols = 44;
+            const float pr = 0.022f;
+            std::vector<float> hgt(cols, -1e9f);
+            std::vector<int> cnt(cols, 0);
+            const float span = wr - wl;
+            for (const auto& p : state_->s17Droplet->particles()) {
+                int c = static_cast<int>((static_cast<float>(p.pos.x) - wl) / span * cols);
+                c = std::max(0, std::min(cols - 1, c));
+                hgt[c] = std::max(hgt[c], static_cast<float>(p.pos.y) + pr);
+                cnt[c]++;
+            }
+            // fill empty columns from neighbours, smooth lightly
+            float last = wb + pr;
+            for (int c = 0; c < cols; ++c) { if (cnt[c] == 0) hgt[c] = last; else last = hgt[c]; }
+            std::vector<float> sm = hgt;
+            for (int c = 1; c < cols - 1; ++c) sm[c] = 0.25f * hgt[c-1] + 0.5f * hgt[c] + 0.25f * hgt[c+1];
+            TexturedMeshDraw liq;
+            auto X = [&](int c) { return wl + span * (static_cast<float>(c) + 0.5f) / cols; };
+            auto pushQuad = [&](Float3 p0, Float3 p1, Float3 p2, Float3 p3, Float3 n) {
+                uint32_t b0 = static_cast<uint32_t>(liq.positions.size());
+                liq.positions.insert(liq.positions.end(), {p0, p1, p2, p3});
+                for (int k = 0; k < 4; ++k) liq.normals.push_back(n);
+                liq.uvs.insert(liq.uvs.end(), {{0, 0.45f}, {1, 0.45f}, {1, 0.05f}, {0, 0.05f}});
+                liq.indices.insert(liq.indices.end(), {b0, b0 + 1, b0 + 2, b0, b0 + 2, b0 + 3});
+            };
+            for (int c = 0; c < cols - 1; ++c) {
+                const float x0 = X(c), x1 = X(c + 1);
+                const float y0 = sm[c], y1 = sm[c + 1];
+                // top surface (slight slope normal)
+                const float dx = x1 - x0, dy = y1 - y0;
+                const float ln = std::sqrt(dx * dx + dy * dy);
+                pushQuad({x0, y0, -zf}, {x1, y1, -zf}, {x1, y1, zf}, {x0, y0, zf}, {-dy / ln, dx / ln, 0});
+                // front face
+                pushQuad({x1, wb, zf}, {x0, wb, zf}, {x0, y0, zf}, {x1, y1, zf}, {0, 0, 1});
+                // back face
+                pushQuad({x0, wb, -zf}, {x1, wb, -zf}, {x1, y1, -zf}, {x0, y0, -zf}, {0, 0, -1});
+            }
+            pushQuad({wl, wb, -zf}, {wl, sm[0], -zf}, {wl, sm[0], zf}, {wl, wb, zf}, {-1, 0, 0});
+            pushQuad({wr, wb, zf}, {wr, sm[cols-1], zf}, {wr, sm[cols-1], -zf}, {wr, wb, -zf}, {1, 0, 0});
+            liq.textureId = dishTex;
+            liq.tint = {45, 150, 235, 225};
+            liq.specStrength = 0.95f;
+            liq.shininess = 96.0f;
+            liq.doubleSided = true;
+            liq.alphaBlend = true;
+            vp.texturedMeshes.push_back(std::move(liq));
         }
 
-        // Meniscus diagnostic reference lines (wall Y vs center Y)
+        // Meniscus diagnostic reference lines
         const float wy = static_cast<float>(state_->s17Droplet->wallSurfaceY());
         const float cy = static_cast<float>(state_->s17Droplet->centerSurfaceY());
-        vp.lines2D.push_back({{wl, wy}, {wr, wy}, {74, 222, 128, 220}, 2.0f});
-        vp.lines2D.push_back({{wl, cy}, {wr, cy}, {250, 204, 21, 220}, 2.0f});
+        vp.lines3D.push_back({{wl, wy, zf + 0.09f}, {wr, wy, zf + 0.09f}, {74, 222, 128, 230}});
+        vp.lines3D.push_back({{wl, cy, zf + 0.09f}, {wr, cy, zf + 0.09f}, {250, 204, 21, 230}});
 
         const double delta = state_->s17Droplet->meniscusDeltaY();
         const bool isConcave = (delta > 0.01);
@@ -2487,25 +2699,26 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         vp.cam3D.target = {static_cast<float>(gpos.x) - 1.5f, static_cast<float>(gpos.y) - 0.6f, static_cast<float>(gpos.z)};
         vp.cam3D.yawRad = 0.68f + camYawOffset_;
         vp.cam3D.pitchRad = 0.24f + camPitchOffset_;
-        vp.cam3D.distance = 8.2f;
+        vp.cam3D.distance = 6.0f;
         vp.cam3D.fovDeg = 44.0f;
 
-        decltype(Box3DItem::rot) rq{static_cast<float>(grot.w), static_cast<float>(grot.x), static_cast<float>(grot.y), static_cast<float>(grot.z)};
-        auto addPart = [&](mphys::Vec3 lp, Float3 he, ColorRGBA fill, ColorRGBA wire) {
-            mphys::Vec3 wp = gpos + grot.rotate(lp);
-            Box3DItem b;
-            b.center = {static_cast<float>(wp.x), static_cast<float>(wp.y), static_cast<float>(wp.z)};
-            b.halfExtents = he;
-            b.rot = rq;
-            b.fill = fill;
-            b.wire = wire;
-            vp.boxes3D.push_back(b);
-        };
-        // Fuselage, main wings, horizontal & vertical tail
-        addPart({ 0.05, 0.00, 0.00}, {0.95f, 0.09f, 0.11f}, {235, 240, 248, 255}, {70, 95, 130, 255});
-        addPart({-0.04, 0.05, 0.00}, {0.26f, 0.025f, 1.55f}, {245, 118, 66, 255}, {255, 200, 165, 255});
-        addPart({-1.15, 0.08, 0.00}, {0.14f, 0.02f, 0.56f}, {56, 189, 248, 255}, {180, 235, 255, 255});
-        addPart({-1.18, 0.24, 0.00}, {0.16f, 0.22f, 0.02f}, {56, 189, 248, 255}, {180, 235, 255, 255});
+        // Textured valley terrain with grass contours + runway markings
+        {
+            const int terrTex = pushAssetTexture(snap, state_->aValley);
+            MeshXform xf;
+            xf.pos = {gpos.x + 6.0, 0.0, gpos.z};
+            appendAssetMesh(vp, state_->aValley, terrTex, xf, {255, 255, 255, 255}, 0.08f, 12.0f);
+        }
+        // Textured glider aircraft model driven by the aerodynamic body pose
+        {
+            const int gliderTex = pushAssetTexture(snap, state_->aGlider);
+            MeshXform xf;
+            xf.pos = gpos;
+            xf.rot = grot;
+            appendAssetMesh(vp, state_->aGlider, gliderTex, xf, {255, 255, 255, 255}, 0.55f, 60.0f);
+            if (showDebug_) {
+            }
+        }
 
         // Flight trajectory ribbon
         const auto& tr = state_->s18Glider->trail();
@@ -2551,55 +2764,85 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         vp.cam3D.distance = 7.4f;
         vp.cam3D.fovDeg = 42.0f;
 
-        // Soil ground quad
+        // Textured meadow ground (soil / lawn texture)
         {
-            TexturedMeshDraw gnd;
-            const float s = 3.7f;
-            gnd.positions = {{-s, 0.0f, -s}, {s, 0.0f, -s}, {s, 0.0f, s}, {-s, 0.0f, s}};
-            gnd.normals   = {{0,1,0},{0,1,0},{0,1,0},{0,1,0}};
-            gnd.uvs       = {{0,0},{1,0},{1,1},{0,1}};
-            gnd.indices   = {0,2,1, 0,3,2};
-            gnd.textureId = -1;
-            gnd.tint      = {44, 58, 42, 255};
-            gnd.doubleSided = true;
-            vp.texturedMeshes.push_back(std::move(gnd));
+            const int meadowTex = pushAssetTexture(snap, state_->aMeadow);
+            MeshXform xf;
+            appendAssetMesh(vp, state_->aMeadow, meadowTex, xf, {255, 255, 255, 255}, 0.05f, 8.0f);
         }
 
-        // Dense 24x24 grass blades (each blade drawn as 2-segment curved stalk + highlight)
+        const int bladeTex = pushAssetTexture(snap, state_->aBlade);
+
+        // Textured quad blades: 3D tapered strips bent by the angular spring, tinted by bend amount
         const int nx = state_->s19Grass->nx();
         const int nz = state_->s19Grass->nz();
-        for (int iz = 0; iz < nz; ++iz) {
-            for (int ix = 0; ix < nx; ++ix) {
-                const auto base = state_->s19Grass->bladeBasePos(ix, iz);
-                const auto tip  = state_->s19Grass->bladeTipPos(ix, iz);
-                const float bend = static_cast<float>(state_->s19Grass->bladeBendMag(ix, iz));
-                const float t = std::clamp(bend / 1.15f, 0.0f, 1.0f);
-                // Emerald upright -> golden-lime when pushed down
-                const uint8_t cr = static_cast<uint8_t>(48.0f + 175.0f * t);
-                const uint8_t cg = static_cast<uint8_t>(185.0f + 55.0f * t);
-                const uint8_t cb = static_cast<uint8_t>(78.0f - 25.0f * t);
-                Float3 b0{static_cast<float>(base.x), 0.01f, static_cast<float>(base.z)};
-                Float3 bm{static_cast<float>(0.65 * base.x + 0.35 * tip.x),
-                          static_cast<float>(0.55 * tip.y + 0.05),
-                          static_cast<float>(0.65 * base.z + 0.35 * tip.z)};
-                Float3 b1{static_cast<float>(tip.x), static_cast<float>(tip.y), static_cast<float>(tip.z)};
-                vp.lines3D.push_back({b0, bm, {34, 130, 60, 255}});
-                vp.lines3D.push_back({bm, b1, {cr, cg, cb, 255}});
+        if (state_->aBlade.ok) {
+            const auto& bm = state_->aBlade.model.meshes[0];
+            constexpr int kBuckets = 6;
+            std::vector<TexturedMeshDraw> buckets(kBuckets);
+            for (int iz = 0; iz < nz; ++iz) {
+                for (int ix = 0; ix < nx; ++ix) {
+                    const auto base = state_->s19Grass->bladeBasePos(ix, iz);
+                    const auto tip  = state_->s19Grass->bladeTipPos(ix, iz);
+                    mphys::Vec3 dir = tip - base;
+                    const double L = std::max(1e-6, dir.len());
+                    dir = dir * (1.0 / L);
+                    // width axis perpendicular to blade direction, roughly horizontal
+                    mphys::Vec3 side = mphys::cross3(dir, mphys::Vec3{0.0, 0.0, 1.0});
+                    if (side.len() < 1e-4) side = {1.0, 0.0, 0.0};
+                    side = side.normalized();
+                    const double yaw = 0.9 * std::sin(ix * 12.9898 + iz * 78.233);
+                    mphys::Vec3 side2 = mphys::cross3(dir, mphys::Vec3{std::cos(yaw), 0.0, std::sin(yaw)});
+                    if (side2.len() > 1e-4) side = side2.normalized();
+                    const mphys::Vec3 nrm = mphys::cross3(side, dir).normalized();
+                    const float bendT = std::clamp(static_cast<float>(state_->s19Grass->bladeBendMag(ix, iz)) / 1.15f, 0.0f, 1.0f);
+                    TexturedMeshDraw& bd = buckets[static_cast<size_t>(std::min(kBuckets - 1, static_cast<int>(bendT * kBuckets)))];
+                    const uint32_t off = static_cast<uint32_t>(bd.positions.size());
+                    const double wscale = 0.62;
+                    for (size_t k = 0; k < bm.positions.size(); ++k) {
+                        const double lx = bm.positions[k].x * wscale * 1.6;
+                        const double ly = bm.positions[k].y * L;
+                        const double lz = bm.positions[k].z * L;
+                        // curve: quadratic bend offset along the lean direction using tip displacement
+                        const mphys::Vec3 lean = (tip - base) - dir * 0.0;
+                        (void)lean;
+                        mphys::Vec3 wp = base + side * lx + dir * ly + nrm * lz * 0.0;
+                        // quadratic curvature: interpolate straight base->tip then bow
+                        const double t = bm.positions[k].y;
+                        wp = base + (tip - base) * t + side * lx + nrm * (0.10 * L * t * (1.0 - t));
+                        bd.positions.push_back({static_cast<float>(wp.x), static_cast<float>(wp.y + 0.005), static_cast<float>(wp.z)});
+                        bd.normals.push_back({static_cast<float>(nrm.x), static_cast<float>(nrm.y), static_cast<float>(nrm.z)});
+                        bd.uvs.push_back({bm.uvs[k].u, bm.uvs[k].v});
+                    }
+                    for (uint32_t id : bm.indices) bd.indices.push_back(off + id);
+                }
+            }
+            for (int bkt = 0; bkt < kBuckets; ++bkt) {
+                auto& bd = buckets[static_cast<size_t>(bkt)];
+                if (bd.indices.empty()) continue;
+                const float t = (static_cast<float>(bkt) + 0.5f) / kBuckets;
+                // upright deep emerald -> sunlit yellow-lime as the blade is pushed down
+                bd.tint = {static_cast<uint8_t>(170 + 85 * t), static_cast<uint8_t>(215 + 40 * t), static_cast<uint8_t>(170 - 60 * t), 255};
+                bd.textureId = bladeTex;
+                bd.doubleSided = true;
+                bd.specStrength = 0.18f;
+                vp.texturedMeshes.push_back(std::move(bd));
             }
         }
 
-        // Moving orange collider sphere/box carving the wake
+        // Moving mossy boulder collider (textured), sized to the physics collider radius
         const double R = 1.95;
         const float cx = static_cast<float>(R * std::cos(state_->s19BallAngle));
         const float cz = static_cast<float>(R * std::sin(state_->s19BallAngle));
-        Box3DItem ball;
-        ball.center = {cx, 0.42f, cz};
-        ball.halfExtents = {0.38f, 0.38f, 0.38f};
-        const mphys::Quat bq = mphys::Quat::fromAxisAngle({0.0, 1.0, 0.0}, -state_->s19BallAngle);
-        ball.rot = {static_cast<float>(bq.w), static_cast<float>(bq.x), static_cast<float>(bq.y), static_cast<float>(bq.z)};
-        ball.fill = {245, 118, 66, 255};
-        ball.wire = {255, 220, 185, 255};
-        vp.boxes3D.push_back(ball);
+        {
+            const int boulderTex = pushAssetTexture(snap, state_->aBoulder);
+            const double rad = state_->params.grassRadius * 0.62;
+            MeshXform xf;
+            xf.pos = {cx, rad * 0.86, cz};
+            xf.rot = mphys::Quat::fromAxisAngle({0.0, 1.0, 0.0}, -state_->s19BallAngle * 2.0);
+            xf.scale = {rad / 0.40, rad / 0.40, rad / 0.40};
+            appendAssetMesh(vp, state_->aBoulder, boulderTex, xf, {255, 255, 255, 255}, 0.25f, 24.0f);
+        }
 
         vp.badge = "GRASS FORCE FIELD";
         vp.badgeColor = kColGreen;
@@ -2642,40 +2885,62 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
                 road.positions.push_back({x, y,  3.0f});
                 road.normals.push_back({static_cast<float>(n.x), static_cast<float>(n.y), 0.0f});
                 road.normals.push_back({static_cast<float>(n.x), static_cast<float>(n.y), 0.0f});
-                road.uvs.push_back({static_cast<float>(i) / segs, 0.0f});
-                road.uvs.push_back({static_cast<float>(i) / segs, 1.0f});
+                road.uvs.push_back({x / 6.0f, 0.0f});
+                road.uvs.push_back({x / 6.0f, 1.0f});
             }
             for (int i = 0; i < segs; ++i) {
                 uint32_t a = static_cast<uint32_t>(i * 2);
                 road.indices.push_back(a); road.indices.push_back(a + 1); road.indices.push_back(a + 2);
                 road.indices.push_back(a + 2); road.indices.push_back(a + 1); road.indices.push_back(a + 3);
             }
-            road.textureId = -1;
-            road.tint = {76, 86, 102, 255};
+            road.textureId = pushAssetTexture(snap, state_->aRoad);
+            road.tint = {255, 255, 255, 255};
+            road.specStrength = 0.12f;
             road.doubleSided = true;
             vp.texturedMeshes.push_back(std::move(road));
         }
 
-        // Chassis body + upper cabin
-        decltype(Box3DItem::rot) rq{static_cast<float>(vrot.w), static_cast<float>(vrot.x), static_cast<float>(vrot.y), static_cast<float>(vrot.z)};
-        Box3DItem chassis;
-        chassis.center = {static_cast<float>(vpos.x), static_cast<float>(vpos.y), static_cast<float>(vpos.z)};
-        chassis.halfExtents = {1.95f, 0.28f, 0.86f};
-        chassis.rot = rq;
-        chassis.fill = {56, 148, 232, 255};
-        chassis.wire = {190, 228, 255, 255};
-        vp.boxes3D.push_back(chassis);
+        // Yellow/black warning stripes on the three speed bumps (follow road profile height)
+        {
+            const int bumpTex = pushAssetTexture(snap, state_->aBump);
+            const double centers[3] = {5.0, 12.0, 19.0};
+            for (double c : centers) {
+                if (c < vpos.x - 10.0 || c > vpos.x + 14.0) continue;
+                TexturedMeshDraw bp;
+                const int n = 14;
+                for (int k = 0; k <= n; ++k) {
+                    const double x = c - 1.15 + 2.30 * k / n;
+                    const float y = static_cast<float>(state_->s20Vehicle->roadHeightAt(x, 0.0)) + 0.006f;
+                    bp.positions.push_back({static_cast<float>(x), y, -3.0f});
+                    bp.positions.push_back({static_cast<float>(x), y, 3.0f});
+                    bp.normals.push_back({0, 1, 0});
+                    bp.normals.push_back({0, 1, 0});
+                    bp.uvs.push_back({static_cast<float>(k) / n * 2.0f, 0.0f});
+                    bp.uvs.push_back({static_cast<float>(k) / n * 2.0f, 1.0f});
+                }
+                for (int k = 0; k < n; ++k) {
+                    uint32_t a = static_cast<uint32_t>(k * 2);
+                    bp.indices.insert(bp.indices.end(), {a, a + 1, a + 2, a + 2, a + 1, a + 3});
+                }
+                bp.textureId = bumpTex;
+                bp.doubleSided = true;
+                bp.specStrength = 0.15f;
+                vp.texturedMeshes.push_back(std::move(bp));
+            }
+        }
 
-        const mphys::Vec3 cabWorld = vpos + vrot.rotate({-0.18, 0.44, 0.0});
-        Box3DItem cabin;
-        cabin.center = {static_cast<float>(cabWorld.x), static_cast<float>(cabWorld.y), static_cast<float>(cabWorld.z)};
-        cabin.halfExtents = {0.95f, 0.24f, 0.72f};
-        cabin.rot = rq;
-        cabin.fill = {185, 225, 252, 240};
-        cabin.wire = {95, 145, 195, 255};
-        vp.boxes3D.push_back(cabin);
+        // Textured SUV chassis driven by chassis pose
+        const int chassisTex = pushAssetTexture(snap, state_->aChassis);
+        const int wheelTex = pushAssetTexture(snap, state_->aWheel);
+        {
+            MeshXform xf;
+            xf.pos = vpos;
+            xf.rot = vrot;
+            appendAssetMesh(vp, state_->aChassis, chassisTex, xf, {255, 255, 255, 255}, 0.65f, 72.0f);
+        }
 
-        // 4 Wheels + suspension spring struts colored by compression
+        // 4 textured wheels: follow suspension compression height, chassis orientation and rolling angle
+        const double wheelSpin = vpos.x / std::max(0.05, state_->s20Vehicle->config().wheelRadius);
         for (const auto& w : state_->s20Vehicle->wheels()) {
             const float compRatio = static_cast<float>(std::clamp(w.compression / 0.35, 0.0, 1.0));
             const ColorRGBA strutCol{
@@ -2688,13 +2953,11 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
                 {static_cast<float>(w.wheelCenterWorld.x), static_cast<float>(w.wheelCenterWorld.y), static_cast<float>(w.wheelCenterWorld.z)},
                 strutCol
             });
-            Box3DItem wheel;
-            wheel.center = {static_cast<float>(w.wheelCenterWorld.x), static_cast<float>(w.wheelCenterWorld.y), static_cast<float>(w.wheelCenterWorld.z)};
-            wheel.halfExtents = {0.34f, 0.34f, 0.14f};
-            wheel.rot = rq;
-            wheel.fill = {36, 42, 52, 255};
-            wheel.wire = {145, 165, 190, 255};
-            vp.boxes3D.push_back(wheel);
+            MeshXform xf;
+            xf.pos = w.wheelCenterWorld;
+            const mphys::Quat spin = mphys::Quat::fromAxisAngle({0.0, 0.0, 1.0}, -wheelSpin);
+            xf.rot = vrot * spin;
+            appendAssetMesh(vp, state_->aWheel, wheelTex, xf, {255, 255, 255, 255}, 0.35f, 36.0f);
         }
 
         vp.badge = state_->params.vehUse480Hz ? "480HZ (8 SUBSTEPS)" : "60HZ (1 SUBSTEP)";
@@ -2724,14 +2987,26 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         vp.cam3D.fovDeg = 42.0f;
 
         // Render active bodies split into Material 0 (outer stone grey) & Material 1 (interior cut terracotta)
+        // Textured slab ground
+        {
+            const int gTex = pushAssetTexture(snap, state_->aFracGround);
+            MeshXform xf;
+            appendAssetMesh(vp, state_->aFracGround, gTex, xf, {255, 255, 255, 255}, 0.18f, 24.0f);
+        }
+        vp.drawGroundGrid3D = false;
+
+        // Dual-material shards: material 0 = weathered granite outer surface, material 1 = fresh crystal cut
         TexturedMeshDraw outerMesh;
-        outerMesh.textureId = -1;
-        outerMesh.tint = {152, 164, 178, 255}; // Cool weathered stone exterior
+        outerMesh.textureId = pushAssetTexture(snap, state_->aStone);
+        outerMesh.tint = {255, 255, 255, 255};
+        outerMesh.specStrength = 0.22f;
         outerMesh.doubleSided = true;
 
         TexturedMeshDraw innerMesh;
-        innerMesh.textureId = -1;
-        innerMesh.tint = {232, 122, 68, 255};  // Warm terracotta/amber interior fracture cut
+        innerMesh.textureId = pushAssetTexture(snap, state_->aCut);
+        innerMesh.tint = {255, 255, 255, 255};
+        innerMesh.specStrength = 0.55f;
+        innerMesh.shininess = 48.0f;
         innerMesh.doubleSided = true;
 
         const auto& shards = state_->s21Fracture->shards();
@@ -2779,17 +3054,16 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         if (!outerMesh.indices.empty()) vp.texturedMeshes.push_back(std::move(outerMesh));
         if (!innerMesh.indices.empty()) vp.texturedMeshes.push_back(std::move(innerMesh));
 
-        // Crimson impactor projectile
+        // Brushed-steel impactor with warning rivet band
         const auto& pr = state_->s21Fracture->projectile();
         if (pr.active) {
-            Box3DItem ball;
-            ball.center = {static_cast<float>(pr.pos.x), static_cast<float>(pr.pos.y), static_cast<float>(pr.pos.z)};
-            const float r = static_cast<float>(pr.radius);
-            ball.halfExtents = {r, r, r};
-            ball.rot = {1, 0, 0, 0};
-            ball.fill = {239, 68, 68, 255};
-            ball.wire = {254, 202, 202, 255};
-            vp.boxes3D.push_back(ball);
+            const int impTex = pushAssetTexture(snap, state_->aImpactor);
+            MeshXform xf;
+            xf.pos = pr.pos;
+            const double sc = pr.radius; // model radius = 1
+            xf.scale = {sc, sc, sc};
+            xf.rot = mphys::Quat::fromAxisAngle({0.0, 0.0, 1.0}, -pr.pos.x / std::max(0.05, pr.radius));
+            appendAssetMesh(vp, state_->aImpactor, impTex, xf, {255, 255, 255, 255}, 0.9f, 90.0f);
         }
 
         vp.badge = "NESTED FRACTURE";

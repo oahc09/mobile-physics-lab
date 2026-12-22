@@ -496,9 +496,22 @@ void rasterizeTexturedMeshes(SDL_Renderer* r, const ViewportPanel& vp,
                         float ndh = std::max(0.0f, dot3(n, hVec));
                         float spec = std::pow(ndh, mesh.shininess) * mesh.specStrength;
 
-                        float litR = clamp01(baseR * (ambR + 0.92f * ndlKey + 0.24f * ndlFill) + spec);
-                        float litG = clamp01(baseG * (ambG + 0.88f * ndlKey + 0.32f * ndlFill) + spec * 0.98f);
-                        float litB = clamp01(baseB * (ambB + 0.82f * ndlKey + 0.44f * ndlFill) + spec * 1.05f);
+                        // Rim / contour light from behind-opposite side, strongest at grazing view angles
+                        const V3 rimDir = norm3({-0.35f, 0.45f, -0.82f});
+                        float ndv = clamp01(dot3(n, vDir));
+                        float rimEdge = std::pow(1.0f - ndv, 3.0f);
+                        float rim = rimEdge * (0.35f + 0.65f * std::max(0.0f, dot3(n, rimDir))) * 0.32f;
+
+                        // Contact / cavity darkening: downward-facing surfaces receive less ground bounce
+                        float contact = 1.0f - 0.18f * clamp01(-n.y);
+
+                        // Fresnel-weighted specular: highlights strengthen toward silhouette (wet / glossy look)
+                        float fres = 1.0f + 1.6f * rimEdge;
+                        spec *= fres;
+
+                        float litR = clamp01(baseR * (ambR + 0.92f * ndlKey + 0.24f * ndlFill) * contact + spec + rim * 0.75f);
+                        float litG = clamp01(baseG * (ambG + 0.88f * ndlKey + 0.32f * ndlFill) * contact + spec * 0.98f + rim * 0.85f);
+                        float litB = clamp01(baseB * (ambB + 0.82f * ndlKey + 0.44f * ndlFill) * contact + spec * 1.05f + rim * 1.00f);
 
                         uint8_t* dst = &colorBuf[pIdx * 4];
                         if (!blendPass) {

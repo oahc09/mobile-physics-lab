@@ -142,8 +142,22 @@ mobile-physics-cpp/
 │   ├── physics_gym/                   #    physics_gym 无头 JSON 评估 CLI（零 SDL3/ImGui，含 configs/ 示例配置）
 │   └── showcase/main.cpp              #    physics_vis 展示程序入口（组装 sample scenes + SDL3/ImGui 后端）
 ├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，16 套，含 test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
-├── assets/models/                     # 5. 纯静态资源：5 个标准 glTF 2.0 .glb（内嵌 256×256 PNG 纹理、UV、法线），不放源码
-├── tools/generate_glb_assets.py       # 6. 可复现生成 5 个标准 .glb 资产的 Python 脚本
+├── assets/models/                     # 5. 纯静态资源：23 个标准 glTF 2.0 .glb（内嵌 256×256 PNG 纹理、UV、法线），不放源码
+├── tools/generate_glb_assets.py       # 6. 可复现生成全部 23 个标准 .glb 资产的 Python 脚本（纯 Python，无第三方依赖）
+
+#### `assets/models/` 模型资产清单（23 个）
+
+| 场景 | `.glb` 资产 | 纹理内容 |
+|---|---|---|
+| Scene 10–13 | `mannequin_torso.glb`、`fabric_cape.glb`、`soft_cushion.glb`、`wood_crate.glb`、`stone_basin.glb` | 原有角色、布料、软垫、木箱、石盆 |
+| Scene 14 | `exhibit_pedestal.glb`、`viscous_wax.glb` | 浅色大理石 + 拉丝金属描边展台；蜡质纹理贴到 Marching Cubes 表面（高光/菲涅尔增强） |
+| Scene 15 | `wave_tank.glb` | 蓝色瓷砖水槽边界 |
+| Scene 16 | `cliff_terrace.glb` | 湿润岩壁 + 苔藓斑块 |
+| Scene 17 | `lab_dish.glb` | 磨砂玻璃 + 刻度尺实验底座与背板 |
+| Scene 18 | `glider_aircraft.glb`、`valley_terrain.glb` | 机翼涂装条纹/蒙皮接缝；草地等高线 + 跑道标线 |
+| Scene 19 | `meadow_ground.glb`、`grass_blade.glb`、`meadow_boulder.glb` | 泥土/草坪肌理；叶脉渐变草叶宽带；苔藓石纹滚球 |
+| Scene 20 | `offroad_chassis.glb`、`offroad_wheel.glb`、`road_speedbump.glb`、`speedbump_stripes.glb` | SUV 双色涂装；胎面/胎壁/多辐轮毂；沥青 + 车道白线；黄黑警示条纹减速带 |
+| Scene 21 | `fracture_outer_stone.glb`、`fracture_inner_cut.glb`、`steel_impactor.glb`、`fracture_ground.glb` | 风化花岗岩外表面（mat=0）；橙红晶体新鲜断口（mat=1）；拉丝金属 + 警示铆钉撞击球；石板地面 |
 ├── third_party/                       # 7. 第三方源码：cgltf.h + stb_image.h（仅 extensions/gltf）+ ocornut/imgui v1.91.9b（仅 extensions/renderer）
 └── docs/                              # 8. 文档与实测截图（docs/vis/*.png）
 ```
