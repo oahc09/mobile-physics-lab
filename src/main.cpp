@@ -7,6 +7,7 @@
 #include "mphys/verify_suites_m5.hpp"
 #include "mphys/verify_suites_m6.hpp"
 #include "mphys/verify_suites_m7.hpp"
+#include "mphys/verify_suites_m8.hpp"
 #include <iostream>
 
 int main() {
@@ -41,13 +42,15 @@ int main() {
     mphys::runAeroGrassSuite(s11);
     mphys::runVehicleFractureSuite(s12);
     mphys::runTimestepBudgetSuite(s13);
+    mphys::TestSuite s14("curve_sdf_p1");
+    mphys::runCurveSdfSuite(s14);
 
     int passed = s1.passedCount() + s2.passedCount() + s3.passedCount() +
                  s4.passedCount() + s5.passedCount() + s6.passedCount() +
-                 s7.passedCount() + s8.passedCount() + s9.passedCount() + s10.passedCount() + s11.passedCount() + s12.passedCount() + s13.passedCount();
+                 s7.passedCount() + s8.passedCount() + s9.passedCount() + s10.passedCount() + s11.passedCount() + s12.passedCount() + s13.passedCount() + s14.passedCount();
     int total  = s1.totalCount()  + s2.totalCount()  + s3.totalCount()  +
                  s4.totalCount()  + s5.totalCount()  + s6.totalCount()  +
-                 s7.totalCount()  + s8.totalCount()  + s9.totalCount()  + s10.totalCount()  + s11.totalCount()  + s12.totalCount()  + s13.totalCount();
+                 s7.totalCount()  + s8.totalCount()  + s9.totalCount()  + s10.totalCount()  + s11.totalCount()  + s12.totalCount()  + s13.totalCount() + s14.totalCount();
 
     std::cout << "\n====================================================================\n";
     std::cout << "  GRAND SUMMARY: " << passed << " / " << total << " PASSED "
@@ -65,6 +68,7 @@ int main() {
     std::cout << "    - aero_grass            : " << s11.passedCount() << " / " << s11.totalCount() << "\n";
     std::cout << "    - vehicle_fracture      : " << s12.passedCount() << " / " << s12.totalCount() << "\n";
     std::cout << "    - timestep_budget       : " << s13.passedCount() << " / " << s13.totalCount() << "\n";
+    std::cout << "    - curve_sdf_p1          : " << s14.passedCount() << " / " << s14.totalCount() << "\n";
     std::cout << "====================================================================\n";
 
     return (passed == total) ? 0 : 1;

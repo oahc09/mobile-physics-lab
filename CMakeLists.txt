@@ -69,6 +69,8 @@ add_library(mphys STATIC
     src/vehicle_suspension.cpp
     src/fracture.cpp
     src/timestep_budget.cpp
+    src/spring_chain.cpp
+    src/sdf_scene.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
 
