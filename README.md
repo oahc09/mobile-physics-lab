@@ -1,7 +1,7 @@
 # Mobile Physics Simulation Theory Verification (C++17)
 
 面向移动端物理仿真的 **零第三方依赖 C++17 完整理论验证、ARM NEON SIMD 向量化、2D/3D 柔体流体与解耦 SDL3 可视化工程**。  
-工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**15 套独立 `ctest` 测试、`physics_verify` 72 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
+工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**16 套独立 `ctest` 测试、`physics_verify` 72 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
 
 ## 全书算法 100% 覆盖对照表
 
@@ -19,10 +19,10 @@
 | 第 6.4 节 | 2D 浅水高度场（Rusanov 守恒有限体积）+ 2D 半拉格朗日交互地面雾 | `shallow_water.hpp/.cpp` | `test_fluids_mpm` (5/5) | Scene 9 |
 | 第 7–8 章 | SoA 内存布局 + 12 色图着色 + ARM64 NEON 4-wide 内核 | `simd_neon.hpp/.cpp` | `test_neon` (3/3) | Scene 5 |
 | 第 9 章 | 岛屿划分（BFS/并查集）、整岛休眠与撞击唤醒、纯 C++17 `JobPool` 多核任务池 | `scheduling.hpp/.cpp` | `test_broadphase_sched` (8/8) | Scene 6 |
-| 分镜扩展 1 | 3D 无散 Curl-Noise 平流 + 256-Case Marching Cubes 等值面重建 | `isosurface.hpp/.cpp` | `test_showreel_physics` (6/6) | Scene 14 |
-| 分镜扩展 2 | 3D MAC 交错网格 PIC/FLIP 水浪 + Red-Black SOR + Spray/Foam 副粒子 | `flip3d.hpp/.cpp` | `test_showreel_physics` (6/6) | Scene 15 |
-| 分镜扩展 3 | 阶梯山谷高度场瀑布粒子碰撞 + `InteractiveFog2D` 潭面水雾耦合 | `waterfall.hpp/.cpp` | `test_showreel_physics` (6/6) | Scene 16 |
-| 分镜扩展 4 | Akinci 2013 Cohesion + Curvature 表面张力 + 固液壁面附着力 SPH | `droplet_sph.hpp/.cpp` | `test_showreel_physics` (6/6) | Scene 17 |
+| 分镜扩展 1 | 3D 无散 Curl-Noise 平流 + 256-Case Marching Cubes 等值面重建 | `isosurface.hpp/.cpp` | `test_showreel_physics` (7/7) | Scene 14 |
+| 分镜扩展 2 | 3D MAC 交错网格 PIC/FLIP 水浪 + Red-Black SOR + Spray/Foam 副粒子 | `flip3d.hpp/.cpp` | `test_showreel_physics` (7/7) | Scene 15 |
+| 分镜扩展 3 | 阶梯山谷高度场瀑布粒子碰撞 + `InteractiveFog2D` 潭面水雾耦合 | `waterfall.hpp/.cpp` | `test_showreel_physics` (7/7) | Scene 16 |
+| 分镜扩展 4 | Akinci 2013 Cohesion + Curvature 表面张力 + 固液壁面附着力 SPH | `droplet_sph.hpp/.cpp` | `test_showreel_physics` (7/7) | Scene 17 |
 | 移动端离线管线 | `extensions/vat/` 移动端 VAT 顶点动画贴图烘焙（RGBA8 高低双字节 + JSON） | `mphys_ext_vat` (`MPHYS_BUILD_EXT_VAT`) | `test_vat_export` (3/3) | — |
 | 业务补齐 1 | 3D 攻角-速度耦合多翼面滑翔翼空气动力学 + 热上升气流 | `aerodynamics.hpp/.cpp` | `test_aero_grass` (5/5) | Scene 18 |
 | 业务补齐 2 | 2D 局部力场草地角度弹簧弯曲 + 移动角色尾迹 + 行进风波 | `grass_field.hpp/.cpp` | `test_aero_grass` (5/5) | Scene 19 |
@@ -90,9 +90,11 @@ mobile-physics-cpp/
 │   ├── simd_neon.hpp                  # [Ch7-8] SoA + ARM64 NEON 4-wide 批量内核
 │   ├── scheduling.hpp                 # [Ch9] Island Builder、整岛休眠、C++17 JobPool
 │   ├── test_framework.hpp             # 零依赖 PASS/FAIL 断言与格式化工具
-│   └── verify_suites*.hpp             # 全部 9 套理论验证（56 项断言）
+│   └── verify_suites*.hpp             # 全部 12 套理论验证（72 项断言）
 ├── src/                               # 1. 核心静态库 libmphys.a 实现 + physics_verify 入口（100% 零第三方依赖）
 ├── extensions/                        # 2. 可复用扩展库（不含任何具体业务 Demo 场景）
+│   ├── vat/                           #    target mphys_ext_vat（MPHYS_BUILD_EXT_VAT）：移动端 VAT 顶点动画贴图烘焙与 BMP/JSON 导出
+│   ├── gym/                           #    target mphys_ext_gym（MPHYS_BUILD_GYM）：零依赖 json_lite + Sim-in-the-Loop 无头评估引擎
 │   ├── gltf/                          #    target mphys_ext_gltf（别名 mphys::ext_gltf）：.glb/.gltf + PNG 纹理导入、平滑法线重算、四面体笼重心坐标绑定
 │   │   ├── CMakeLists.txt             #    仅此处私有 SYSTEM 包含 third_party/cgltf.h 与 stb_image.h
 │   │   ├── include/mphys_ext/gltf/    #    gltf_loader.hpp / mesh_binding.hpp
@@ -106,8 +108,9 @@ mobile-physics-cpp/
 │   ├── scenes/                        #    场景适配层（零 SDL3、零 ImGui 头）
 │   │   ├── include/mphys_samples/     #    scene_runner.hpp
 │   │   └── src/                       #    scene_runner.cpp（自动定位 assets/models/）
+│   ├── physics_gym/                   #    physics_gym 无头 JSON 评估 CLI（零 SDL3/ImGui，含 configs/ 示例配置）
 │   └── showcase/main.cpp              #    physics_vis 展示程序入口（组装 sample scenes + SDL3/ImGui 后端）
-├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，11 套，含 test_gltf_asset、test_ui_panel）
+├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，16 套，含 test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
 ├── assets/models/                     # 5. 纯静态资源：5 个标准 glTF 2.0 .glb（内嵌 256×256 PNG 纹理、UV、法线），不放源码
 ├── tools/generate_glb_assets.py       # 6. 可复现生成 5 个标准 .glb 资产的 Python 脚本
 ├── third_party/                       # 7. 第三方源码：cgltf.h + stb_image.h（仅 extensions/gltf）+ ocornut/imgui v1.91.9b（仅 extensions/renderer）
@@ -211,7 +214,7 @@ cmake --build build-android-arm64 -j
 ./build/physics_vis --gltf assets/models/soft_cushion.glb
 ./build/physics_vis --gltf /path/to/your_model.glb --debug
 
-# 无头离屏截图模式（支持场景 1..13，无需显示服务器，--debug 可叠加物理调试线框/BVH/胶囊体）
+# 无头离屏截图模式（支持场景 1..21，无需显示服务器，--debug 可叠加物理调试线框/BVH/胶囊体）
 ./build/physics_vis --capture 10 --frames 55 --out biz1.bmp
 ./build/physics_vis --capture 12 --frames 48 --out biz3.bmp
 ```
@@ -240,7 +243,7 @@ cmake --build build-android-arm64 -j
 | ![ImGui Biz 1](docs/vis/imgui_biz1_cloth.png) | ![ImGui Biz 3](docs/vis/imgui_biz3_water.png) |
 
 
-### 4 大分镜前沿物理场景实测预览（Scene 14–17，带 Dear ImGui 调参面板，`--gltf` 保留为 Scene 18）
+### 4 大分镜前沿物理场景实测预览（Scene 14–17，带 Dear ImGui 调参面板，`--gltf` 保留为 Scene 22）
 
 | Scene 14 (Shot 1)：3D Curl-Noise + Marching Cubes 粘稠等值面 | Scene 15 (Shot 2)：3D PIC/FLIP 翻涌破碎水浪 + 白沫副粒子 |
 | --- | --- |

@@ -156,7 +156,7 @@ void VehicleSuspensionSim::step(double dt) {
             // Simplified Pacejka lateral saturation: Fy = -mu * Fn * tanh(C * slip)
             const double slipDenom = std::max(2.0, std::abs(vLong));
             const double slipAngle = std::atan2(vLat, slipDenom);
-            const double fLat = -cfg_.tireMu * fn * std::tanh(cfg_.lateralStiffness * slipAngle);
+            double fLat = -cfg_.tireMu * fn * std::tanh(cfg_.lateralStiffness * slipAngle);
 
             // Simple cruise speed drive/brake force on all wheels (clamped by Coulomb circle)
             double fLong = 0.0;
@@ -170,6 +170,7 @@ void VehicleSuspensionSim::step(double dt) {
             if (fHorizSq > maxFriction * maxFriction && fHorizSq > 1e-12) {
                 const double scale = maxFriction / std::sqrt(fHorizSq);
                 fLong *= scale;
+                fLat *= scale;
             }
 
             const Vec3 fWheel = Vec3{0.0, fn, 0.0} + wheelFwd * fLong + wheelRight * fLat;
