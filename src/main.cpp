@@ -5,6 +5,7 @@
 #include "mphys/verify_suites_m3.hpp"
 #include "mphys/verify_suites_m4.hpp"
 #include "mphys/verify_suites_m5.hpp"
+#include "mphys/verify_suites_m6.hpp"
 #include <iostream>
 
 int main() {
@@ -23,6 +24,7 @@ int main() {
     mphys::TestSuite s9("fluids_mpm");
     mphys::TestSuite s10("showreel_physics");
     mphys::TestSuite s11("aero_grass");
+    mphys::TestSuite s12("vehicle_fracture");
 
     mphys::runIntegratorsSuite(s1);
     mphys::runCollisionSuite(s2);
@@ -35,13 +37,14 @@ int main() {
     mphys::runFluidsMPMSuite(s9);
     mphys::runShowreelPhysicsSuite(s10);
     mphys::runAeroGrassSuite(s11);
+    mphys::runVehicleFractureSuite(s12);
 
     int passed = s1.passedCount() + s2.passedCount() + s3.passedCount() +
                  s4.passedCount() + s5.passedCount() + s6.passedCount() +
-                 s7.passedCount() + s8.passedCount() + s9.passedCount() + s10.passedCount() + s11.passedCount();
+                 s7.passedCount() + s8.passedCount() + s9.passedCount() + s10.passedCount() + s11.passedCount() + s12.passedCount();
     int total  = s1.totalCount()  + s2.totalCount()  + s3.totalCount()  +
                  s4.totalCount()  + s5.totalCount()  + s6.totalCount()  +
-                 s7.totalCount()  + s8.totalCount()  + s9.totalCount()  + s10.totalCount()  + s11.totalCount();
+                 s7.totalCount()  + s8.totalCount()  + s9.totalCount()  + s10.totalCount()  + s11.totalCount()  + s12.totalCount();
 
     std::cout << "\n====================================================================\n";
     std::cout << "  GRAND SUMMARY: " << passed << " / " << total << " PASSED "
@@ -57,6 +60,7 @@ int main() {
     std::cout << "    - fluids_mpm            : " << s9.passedCount() << " / " << s9.totalCount() << "\n";
     std::cout << "    - showreel_physics      : " << s10.passedCount() << " / " << s10.totalCount() << "\n";
     std::cout << "    - aero_grass            : " << s11.passedCount() << " / " << s11.totalCount() << "\n";
+    std::cout << "    - vehicle_fracture      : " << s12.passedCount() << " / " << s12.totalCount() << "\n";
     std::cout << "====================================================================\n";
 
     return (passed == total) ? 0 : 1;
