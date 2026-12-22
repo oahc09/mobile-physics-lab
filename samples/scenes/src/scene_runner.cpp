@@ -2395,44 +2395,62 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         const int edges[12][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}};
         for (auto& e : edges) vp.lines3D.push_back({c[e[0]], c[e[1]], {110, 145, 185, 220}});
 
-        // Moving left wave-maker paddle
+        // Moving left wave-maker paddle (translucent Z-buffered plate)
         const float px = static_cast<float>(state_->s15Flip->paddleX());
-        Box3DItem paddle;
-        paddle.center = {px * 0.5f, ly * 0.42f, lz * 0.5f};
-        paddle.halfExtents = {0.03f, ly * 0.40f, lz * 0.46f};
-        paddle.rot = {1, 0, 0, 0};
-        paddle.fill = {72, 92, 122, 190};
-        paddle.wire = {148, 178, 214, 255};
-        vp.boxes3D.push_back(paddle);
+        {
+            TexturedMeshDraw pm;
+            const float x0 = px * 0.5f - 0.025f, x1 = px * 0.5f + 0.025f;
+            const float y0 = 0.03f, y1 = ly * 0.84f;
+            const float z0 = 0.04f, z1 = lz - 0.04f;
+            const Float3 cc[8] = {{x0,y0,z0},{x1,y0,z0},{x1,y1,z0},{x0,y1,z0},
+                                  {x0,y0,z1},{x1,y0,z1},{x1,y1,z1},{x0,y1,z1}};
+            const int faces[6][4] = {{4,5,6,7},{1,0,3,2},{3,7,6,2},{0,1,5,4},{5,1,2,6},{0,4,7,3}};
+            const Float3 fn[6] = {{0,0,1},{0,0,-1},{0,1,0},{0,-1,0},{1,0,0},{-1,0,0}};
+            for (int f = 0; f < 6; ++f) {
+                uint32_t b = static_cast<uint32_t>(pm.positions.size());
+                for (int k = 0; k < 4; ++k) {
+                    pm.positions.push_back(cc[faces[f][k]]);
+                    pm.normals.push_back(fn[f]);
+                    pm.uvs.push_back({0.0f, 0.0f});
+                }
+                pm.indices.insert(pm.indices.end(), {b, b+1, b+2, b, b+2, b+3});
+            }
+            pm.textureId = -1;
+            pm.tint = {120, 152, 188, 155};
+            pm.specStrength = 0.65f;
+            pm.shininess = 64.0f;
+            pm.alphaBlend = true;
+            vp.texturedMeshes.push_back(std::move(pm));
+        }
 
-        // Beer-Lambert depth-colored FLIP fluid particles (subsampled cleanly for crisp 3D boxes)
+        // Beer-Lambert depth-colored FLIP fluid particles (smooth glossy 3D impostor spheres)
         const auto& pts = state_->s15Flip->particles();
+        vp.spheres3D.reserve(pts.size() + state_->s15Flip->diffuseParticles().size());
         for (const auto& p : pts) {
             const float hNorm = std::clamp(static_cast<float>(p.pos.y) / (ly * 0.65f), 0.0f, 1.0f);
             const float spdNorm = std::clamp(static_cast<float>(p.vel.len()) / 2.6f, 0.0f, 1.0f);
-            // Deep ocean navy -> bright turquoise -> white crest
-            const uint8_t cr = static_cast<uint8_t>(std::clamp(18.0f + 95.0f * hNorm + 95.0f * spdNorm, 0.0f, 255.0f));
-            const uint8_t cg = static_cast<uint8_t>(std::clamp(85.0f + 125.0f * hNorm + 45.0f * spdNorm, 0.0f, 255.0f));
-            const uint8_t cb = static_cast<uint8_t>(std::clamp(155.0f + 85.0f * hNorm + 15.0f * spdNorm, 0.0f, 255.0f));
-            Box3DItem b;
-            b.center = {static_cast<float>(p.pos.x), static_cast<float>(p.pos.y), static_cast<float>(p.pos.z)};
-            b.halfExtents = {0.044f, 0.044f, 0.044f};
-            b.rot = {1, 0, 0, 0};
-            b.fill = {cr, cg, cb, 230};
-            b.wire = {0, 0, 0, 0};
-            vp.boxes3D.push_back(b);
+            const uint8_t cr = static_cast<uint8_t>(std::clamp(16.0f + 85.0f * hNorm + 95.0f * spdNorm, 0.0f, 255.0f));
+            const uint8_t cg = static_cast<uint8_t>(std::clamp(92.0f + 120.0f * hNorm + 42.0f * spdNorm, 0.0f, 255.0f));
+            const uint8_t cb = static_cast<uint8_t>(std::clamp(168.0f + 78.0f * hNorm + 10.0f * spdNorm, 0.0f, 255.0f));
+            Sphere3DItem sp;
+            sp.center = {static_cast<float>(p.pos.x), static_cast<float>(p.pos.y), static_cast<float>(p.pos.z)};
+            sp.radius = 0.056f;
+            sp.fill = {cr, cg, cb, 245};
+            sp.shininess = 88.0f;
+            sp.specStrength = 0.95f;
+            vp.spheres3D.push_back(sp);
         }
 
-        // White spray & foam secondary particles
+        // White spray & foam secondary particles (soft frothy spheres)
         for (const auto& dp : state_->s15Flip->diffuseParticles()) {
-            const uint8_t a = static_cast<uint8_t>(std::clamp((dp.life / std::max(0.05f, dp.maxLife)) * 245.0f, 50.0f, 250.0f));
-            Box3DItem b;
-            b.center = {static_cast<float>(dp.pos.x), static_cast<float>(dp.pos.y), static_cast<float>(dp.pos.z)};
-            b.halfExtents = {0.032f, 0.032f, 0.032f};
-            b.rot = {1, 0, 0, 0};
-            b.fill = {238, 248, 255, a};
-            b.wire = {0, 0, 0, 0};
-            vp.boxes3D.push_back(b);
+            const uint8_t a = static_cast<uint8_t>(std::clamp((dp.life / std::max(0.05f, dp.maxLife)) * 225.0f, 65.0f, 225.0f));
+            Sphere3DItem sp;
+            sp.center = {static_cast<float>(dp.pos.x), static_cast<float>(dp.pos.y), static_cast<float>(dp.pos.z)};
+            sp.radius = 0.042f;
+            sp.fill = {242, 250, 255, a};
+            sp.shininess = 32.0f;
+            sp.specStrength = 0.35f;
+            vp.spheres3D.push_back(sp);
         }
 
         vp.badge = "3D PIC/FLIP + FOAM";
@@ -2450,6 +2468,8 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
         vp.title = "Contour Terraced Canyon + Splash Particles + 3D Mist Plume";
         vp.is3D = true;
+        vp.skyStyle = SkyStyle::Outdoor;
+        vp.enableAerialFog = true;
         vp.groundY = 0.0f;
         vp.drawGroundGrid3D = false;
         vp.cam3D.target = {0.0f, 0.95f, 0.15f};
@@ -2533,15 +2553,16 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             vp.texturedMeshes.push_back(std::move(fm));
         }
 
-        // 3. Cascading waterfall & splash particles
+        // 3. Cascading waterfall & splash particles (smooth glossy 3D impostor spheres)
+        vp.spheres3D.reserve(state_->s16Waterfall->particles().size());
         for (const auto& p : state_->s16Waterfall->particles()) {
-            Box3DItem b;
-            b.center = {static_cast<float>(p.pos.x), static_cast<float>(p.pos.y), static_cast<float>(p.pos.z)};
-            b.halfExtents = p.splashed ? Float3{0.048f, 0.048f, 0.048f} : Float3{0.038f, 0.055f, 0.038f};
-            b.rot = {1, 0, 0, 0};
-            b.fill = p.splashed ? ColorRGBA{225, 245, 255, 235} : ColorRGBA{88, 206, 248, 235};
-            b.wire = {0, 0, 0, 0};
-            vp.boxes3D.push_back(b);
+            Sphere3DItem sp;
+            sp.center = {static_cast<float>(p.pos.x), static_cast<float>(p.pos.y), static_cast<float>(p.pos.z)};
+            sp.radius = p.splashed ? 0.062f : 0.055f;
+            sp.fill = p.splashed ? ColorRGBA{232, 248, 255, 220} : ColorRGBA{64, 188, 245, 248};
+            sp.shininess = p.splashed ? 36.0f : 96.0f;
+            sp.specStrength = p.splashed ? 0.40f : 1.05f;
+            vp.spheres3D.push_back(sp);
         }
 
         vp.badge = "WATERFALL + MIST";
@@ -2667,6 +2688,18 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             liq.doubleSided = true;
             liq.alphaBlend = true;
             vp.texturedMeshes.push_back(std::move(liq));
+            // Glossy 3D meniscus droplets along front cross-section for crisp concave curvature
+            for (const auto& p : state_->s17Droplet->particles()) {
+                const float nearWall = static_cast<float>(std::min(p.pos.x - cfg.wellLeft, cfg.wellRight - p.pos.x));
+                const bool climbing = (nearWall < 0.14f);
+                Sphere3DItem sp;
+                sp.center = {static_cast<float>(p.pos.x), static_cast<float>(p.pos.y), zf * 0.85f};
+                sp.radius = 0.036f;
+                sp.fill = climbing ? ColorRGBA{125, 224, 255, 245} : ColorRGBA{48, 168, 242, 245};
+                sp.shininess = 110.0f;
+                sp.specStrength = 1.15f;
+                vp.spheres3D.push_back(sp);
+            }
         }
 
         // Meniscus diagnostic reference lines
@@ -2692,7 +2725,9 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         vp.title = "AoA-Coupled Multi-Panel Wing + Tailplane + Thermal Streamlines";
         vp.is3D = true;
         vp.groundY = 0.0f;
-        vp.drawGroundGrid3D = true;
+        vp.drawGroundGrid3D = false;
+        vp.skyStyle = SkyStyle::Outdoor;
+        vp.enableAerialFog = true;
 
         const auto& gpos = state_->s18Glider->position();
         const auto& grot = state_->s18Glider->orientation();
@@ -2756,6 +2791,8 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
         vp.title = "24x24 Angular Spring Field + Moving Collider Wake + Wind Gust";
         vp.is3D = true;
+        vp.skyStyle = SkyStyle::Outdoor;
+        vp.enableAerialFog = true;
         vp.groundY = 0.0f;
         vp.drawGroundGrid3D = false;
         vp.cam3D.target = {0.0f, 0.25f, 0.0f};
@@ -2798,7 +2835,7 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
                     const float bendT = std::clamp(static_cast<float>(state_->s19Grass->bladeBendMag(ix, iz)) / 1.15f, 0.0f, 1.0f);
                     TexturedMeshDraw& bd = buckets[static_cast<size_t>(std::min(kBuckets - 1, static_cast<int>(bendT * kBuckets)))];
                     const uint32_t off = static_cast<uint32_t>(bd.positions.size());
-                    const double wscale = 0.62;
+                    const double wscale = 0.85;
                     for (size_t k = 0; k < bm.positions.size(); ++k) {
                         const double lx = bm.positions[k].x * wscale * 1.6;
                         const double ly = bm.positions[k].y * L;
@@ -2822,7 +2859,7 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
                 if (bd.indices.empty()) continue;
                 const float t = (static_cast<float>(bkt) + 0.5f) / kBuckets;
                 // upright deep emerald -> sunlit yellow-lime as the blade is pushed down
-                bd.tint = {static_cast<uint8_t>(170 + 85 * t), static_cast<uint8_t>(215 + 40 * t), static_cast<uint8_t>(170 - 60 * t), 255};
+                bd.tint = {static_cast<uint8_t>(195 + 60 * t), static_cast<uint8_t>(230 + 25 * t), static_cast<uint8_t>(185 - 50 * t), 255};
                 bd.textureId = bladeTex;
                 bd.doubleSided = true;
                 bd.specStrength = 0.18f;
@@ -2859,6 +2896,8 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
         vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
         vp.title = "8-Substep (480Hz) 4-Wheel Raycast Suspension + Speed Bumps";
         vp.is3D = true;
+        vp.skyStyle = SkyStyle::Outdoor;
+        vp.enableAerialFog = true;
         vp.groundY = 0.0f;
         vp.drawGroundGrid3D = false;
 
@@ -2910,13 +2949,13 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
                 const int n = 14;
                 for (int k = 0; k <= n; ++k) {
                     const double x = c - 1.15 + 2.30 * k / n;
-                    const float y = static_cast<float>(state_->s20Vehicle->roadHeightAt(x, 0.0)) + 0.006f;
+                    const float y = static_cast<float>(state_->s20Vehicle->roadHeightAt(x, 0.0)) + 0.018f;
                     bp.positions.push_back({static_cast<float>(x), y, -3.0f});
                     bp.positions.push_back({static_cast<float>(x), y, 3.0f});
                     bp.normals.push_back({0, 1, 0});
                     bp.normals.push_back({0, 1, 0});
-                    bp.uvs.push_back({static_cast<float>(k) / n * 2.0f, 0.0f});
-                    bp.uvs.push_back({static_cast<float>(k) / n * 2.0f, 1.0f});
+                    bp.uvs.push_back({static_cast<float>(k) / n * 1.0f, 0.0f});
+                    bp.uvs.push_back({static_cast<float>(k) / n * 1.0f, 1.0f});
                 }
                 for (int k = 0; k < n; ++k) {
                     uint32_t a = static_cast<uint32_t>(k * 2);

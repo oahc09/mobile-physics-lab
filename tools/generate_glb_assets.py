@@ -411,19 +411,76 @@ if __name__ == "__main__":
     gen_stone_basin()
 
 # ============================================================================
-# Textured glTF 2.0 assets for Scenes 14-21 (procedural geometry + 256x256 textures)
+# High-Detail 512x512 Procedural Textures & Watertight glTF 2.0 Assets (Scenes 14-21)
 # ============================================================================
 import random
+import numpy as np
 
+# ---------------- Vectorized Tileable 512x512 Noise Helpers ----------------
+def _value_noise_tile(size, freq, rng):
+    g = rng.random((freq, freq)).astype(np.float32)
+    coords = np.linspace(0.0, freq, size, endpoint=False, dtype=np.float32)
+    ix = np.floor(coords).astype(np.int32)
+    fx = coords - ix
+    # Quintic smoothstep
+    ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0)
+    ix0 = ix % freq
+    ix1 = (ix0 + 1) % freq
+    c00 = g[ix0[:, None], ix0[None, :]]
+    c10 = g[ix0[:, None], ix1[None, :]]
+    c01 = g[ix1[:, None], ix0[None, :]]
+    c11 = g[ix1[:, None], ix1[None, :]]
+    nx0 = c00 * (1.0 - ux[None, :]) + c10 * ux[None, :]
+    nx1 = c01 * (1.0 - ux[None, :]) + c11 * ux[None, :]
+    return nx0 * (1.0 - ux[:, None]) + nx1 * ux[:, None]
+
+def fbm2d(size=512, octaves=6, base_freq=4, seed=0, persistence=0.52):
+    rng = np.random.default_rng(seed)
+    acc = np.zeros((size, size), dtype=np.float32)
+    amp = 1.0
+    norm = 0.0
+    freq = base_freq
+    for _ in range(octaves):
+        acc += amp * _value_noise_tile(size, freq, rng)
+        norm += amp
+        amp *= persistence
+        freq = min(size, freq * 2)
+    return acc / max(norm, 1e-6)
+
+def ridged2d(size=512, octaves=5, base_freq=6, seed=100, persistence=0.52):
+    rng = np.random.default_rng(seed)
+    acc = np.zeros((size, size), dtype=np.float32)
+    amp = 1.0
+    norm = 0.0
+    freq = base_freq
+    for _ in range(octaves):
+        n = _value_noise_tile(size, freq, rng)
+        r = 1.0 - np.abs(2.0 * n - 1.0)
+        acc += amp * (r * r)
+        norm += amp
+        amp *= persistence
+        freq = min(size, freq * 2)
+    return acc / max(norm, 1e-6)
+
+def arr_to_rgba(rgb, alpha=None):
+    rgb_u8 = np.clip(rgb * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    h, w, _ = rgb_u8.shape
+    if alpha is None:
+        a_u8 = np.full((h, w, 1), 255, dtype=np.uint8)
+    else:
+        a_u8 = np.clip(alpha * 255.0 + 0.5, 0, 255).astype(np.uint8)[..., None]
+    return Image.fromarray(np.concatenate([rgb_u8, a_u8], axis=-1), mode="RGBA")
+
+# ---------------- Mesh Builder with Guaranteed Outward CCW Winding ----------------
 class MB:
-    """Mesh builder: collects positions / uvs / indices; normals recomputed at export."""
+    """Mesh builder with outward-facing CCW primitives & clean normal export."""
     def __init__(self):
         self.p, self.uv, self.idx, self.n = [], [], [], []
 
     def v(self, pos, uv, nrm=None):
-        self.p.append(tuple(float(c) for c in pos))
+        self.p.append((float(pos[0]), float(pos[1]), float(pos[2])))
         self.uv.append((float(uv[0]), float(uv[1])))
-        self.n.append(nrm)
+        self.n.append(None if nrm is None else (float(nrm[0]), float(nrm[1]), float(nrm[2])))
         return len(self.p) - 1
 
     def tri(self, a, b, c):
@@ -432,14 +489,36 @@ class MB:
     def quad(self, a, b, c, d):
         self.idx.extend([a, b, c, a, c, d])
 
+    def quad_outward(self, p0, p1, p2, p3, uv_box, ref_out):
+        """Emit a flat quad guaranteed to face along ref_out."""
+        u0, v0, u1, v1 = uv_box
+        e1 = (p1[0]-p0[0], p1[1]-p0[1], p1[2]-p0[2])
+        e2 = (p2[0]-p0[0], p2[1]-p0[1], p2[2]-p0[2])
+        nx = e1[1]*e2[2] - e1[2]*e2[1]
+        ny = e1[2]*e2[0] - e1[0]*e2[2]
+        nz = e1[0]*e2[1] - e1[1]*e2[0]
+        nl = math.sqrt(nx*nx + ny*ny + nz*nz)
+        if nl < 1e-9:
+            return
+        nx, ny, nz = nx/nl, ny/nl, nz/nl
+        if nx*ref_out[0] + ny*ref_out[1] + nz*ref_out[2] < 0.0:
+            p1, p3 = p3, p1
+            nx, ny, nz = -nx, -ny, -nz
+        n = (nx, ny, nz)
+        a = self.v(p0, (u0, v1), n)
+        b = self.v(p1, (u1, v1), n)
+        c = self.v(p2, (u1, v0), n)
+        d = self.v(p3, (u0, v0), n)
+        self.quad(a, b, c, d)
+
     def box(self, cx, cy, cz, hx, hy, hz, uv=(0.0, 0.0, 1.0, 1.0)):
         u0, v0, u1, v1 = uv
         faces = [
-            ((1, 0, 0), [(hx, -hy, hz), (hx, -hy, -hz), (hx, hy, -hz), (hx, hy, hz)]),
+            ((1, 0, 0),  [(hx, -hy, hz), (hx, -hy, -hz), (hx, hy, -hz), (hx, hy, hz)]),
             ((-1, 0, 0), [(-hx, -hy, -hz), (-hx, -hy, hz), (-hx, hy, hz), (-hx, hy, -hz)]),
-            ((0, 1, 0), [(-hx, hy, hz), (hx, hy, hz), (hx, hy, -hz), (-hx, hy, -hz)]),
+            ((0, 1, 0),  [(-hx, hy, hz), (hx, hy, hz), (hx, hy, -hz), (-hx, hy, -hz)]),
             ((0, -1, 0), [(-hx, -hy, -hz), (hx, -hy, -hz), (hx, -hy, hz), (-hx, -hy, hz)]),
-            ((0, 0, 1), [(-hx, -hy, hz), (hx, -hy, hz), (hx, hy, hz), (-hx, hy, hz)]),
+            ((0, 0, 1),  [(-hx, -hy, hz), (hx, -hy, hz), (hx, hy, hz), (-hx, hy, hz)]),
             ((0, 0, -1), [(hx, -hy, -hz), (-hx, -hy, -hz), (-hx, hy, -hz), (hx, hy, -hz)]),
         ]
         for n, cs in faces:
@@ -447,8 +526,33 @@ class MB:
                    zip(cs, [(u0, v1), (u1, v1), (u1, v0), (u0, v0)])]
             self.quad(*ids)
 
+    def tapered_box(self, x0, x1, y_bot, y_top, z0_bot, z1_bot, z0_top, z1_top,
+                    x_top0=None, x_top1=None, uv_side=(0,0,1,1), uv_top=None, uv_front=None, uv_back=None):
+        """Convex frustum/prism along X with guaranteed outward CCW normals on all 6 faces."""
+        xt0 = x0 if x_top0 is None else x_top0
+        xt1 = x1 if x_top1 is None else x_top1
+        ut = uv_side if uv_top is None else uv_top
+        uf = uv_side if uv_front is None else uv_front
+        ub = uv_side if uv_back is None else uv_back
+        # 8 corners: B=bottom, T=top; 0=back(-X), 1=front(+X); L=-Z, R=+Z
+        B0L = (x0,  y_bot, -z0_bot); B0R = (x0,  y_bot,  z0_bot)
+        B1L = (x1,  y_bot, -z1_bot); B1R = (x1,  y_bot,  z1_bot)
+        T0L = (xt0, y_top, -z0_top); T0R = (xt0, y_top,  z0_top)
+        T1L = (xt1, y_top, -z1_top); T1R = (xt1, y_top,  z1_top)
+        cx = 0.5 * (x0 + x1); cy = 0.5 * (y_bot + y_top)
+        def out_from_center(pts):
+            mx = sum(p[0] for p in pts) * 0.25 - cx
+            my = sum(p[1] for p in pts) * 0.25 - cy
+            mz = sum(p[2] for p in pts) * 0.25
+            return (mx, my, mz)
+        self.quad_outward(B1R, B1L, T1L, T1R, uf, out_from_center([B1R, B1L, T1L, T1R]))  # +X front
+        self.quad_outward(B0L, B0R, T0R, T0L, ub, out_from_center([B0L, B0R, T0R, T0L]))  # -X back
+        self.quad_outward(T0R, T1R, T1L, T0L, ut, (0, 1, 0))                               # +Y top
+        self.quad_outward(B0L, B1L, B1R, B0R, uv_side, (0, -1, 0))                         # -Y bottom
+        self.quad_outward(B0R, B1R, T1R, T0R, uv_side, (0, 0, 1))                          # +Z right
+        self.quad_outward(B1L, B0L, T0L, T1L, uv_side, (0, 0, -1))                         # -Z left
+
     def loft(self, sections, segs=24, uv=(0, 0, 1, 1), cap_front=True, cap_back=True, axis="x"):
-        """sections: list of (t, half_a, half_b, off_a). Cross-section ellipse in plane perpendicular to axis."""
         u0, v0, u1, v1 = uv
         rings = []
         nS = len(sections)
@@ -458,699 +562,776 @@ class MB:
                 ang = 2 * math.pi * s / segs
                 ca, cb = ra * math.cos(ang), rb * math.sin(ang)
                 if axis == "x":
-                    pos = (t, oa + ca, cb)
+                    p = (t, cb + oa, ca)
                 elif axis == "y":
-                    pos = (oa + ca, t, cb)
+                    p = (ca, t, cb + oa)
                 else:
-                    pos = (oa + ca, cb, t)
-                ring.append(self.v(pos, (u0 + (u1 - u0) * si / max(1, nS - 1), v0 + (v1 - v0) * s / segs)))
+                    p = (ca, cb + oa, t)
+                u = u0 + (u1 - u0) * (si / max(1, nS - 1))
+                v = v0 + (v1 - v0) * (s / segs)
+                ring.append(self.v(p, (u, v)))
             rings.append(ring)
         for si in range(nS - 1):
             for s in range(segs):
                 a, b = rings[si][s], rings[si][s + 1]
                 c, d = rings[si + 1][s + 1], rings[si + 1][s]
-                if axis == "x":
-                    self.idx.extend([a, c, b, a, d, c])
-                else:
-                    self.idx.extend([a, b, c, a, c, d])
-        def cap(ring, sec, sign):
-            t, ra, rb, oa = sec
-            if axis == "x":
-                cpos, n = (t, oa, 0.0), (sign, 0.0, 0.0)
-            elif axis == "y":
-                cpos, n = (oa, t, 0.0), (0.0, sign, 0.0)
-            else:
-                cpos, n = (oa, 0.0, t), (0.0, 0.0, sign)
-            ci = self.v(cpos, (0.5 * (u0 + u1), 0.5 * (v0 + v1)), n)
-            for s in range(segs):
-                a = self.v(self.p[ring[s]], (0.5, 0.5), n)
-                b = self.v(self.p[ring[s + 1]], (0.5, 0.5), n)
-                if sign > 0:
-                    self.tri(ci, a, b)
-                else:
-                    self.tri(ci, b, a)
+                self.quad(a, d, c, b)
         if cap_back:
-            cap(rings[0], sections[0], -1 if axis != "x" else 1)
+            t, _, _, oa = sections[0]
+            cp = (t, oa, 0) if axis == "x" else ((0, t, oa) if axis == "y" else (0, oa, t))
+            ci = self.v(cp, (u0, 0.5 * (v0 + v1)))
+            for s in range(segs):
+                self.tri(ci, rings[0][s], rings[0][s + 1])
         if cap_front:
-            cap(rings[-1], sections[-1], 1 if axis != "x" else -1)
+            t, _, _, oa = sections[-1]
+            cp = (t, oa, 0) if axis == "x" else ((0, t, oa) if axis == "y" else (0, oa, t))
+            ci = self.v(cp, (u1, 0.5 * (v0 + v1)))
+            for s in range(segs):
+                self.tri(ci, rings[-1][s + 1], rings[-1][s])
 
-    def surface(self, fn, nu, nv, uv=(0, 0, 1, 1), flip=False):
+    def surface(self, fn, nu, nv, uv=(0, 0, 1, 1)):
         u0, v0, u1, v1 = uv
         grid = []
         for j in range(nv + 1):
             row = []
             for i in range(nu + 1):
-                su, sv = i / nu, j / nv
-                row.append(self.v(fn(su, sv), (u0 + (u1 - u0) * su, v0 + (v1 - v0) * sv)))
+                fu, fv = i / nu, j / nv
+                row.append(self.v(fn(fu, fv), (u0 + (u1 - u0) * fu, v0 + (v1 - v0) * fv)))
             grid.append(row)
         for j in range(nv):
             for i in range(nu):
-                a, b = grid[j][i], grid[j][i + 1]
-                c, d = grid[j + 1][i + 1], grid[j + 1][i]
-                if flip:
-                    self.idx.extend([a, b, c, a, c, d])
-                else:
-                    self.idx.extend([a, d, c, a, c, b])
+                self.quad(grid[j][i], grid[j + 1][i], grid[j + 1][i + 1], grid[j][i + 1])
 
-    def sphere(self, cx, cy, cz, r, seg=28, rings=18, uv=(0, 0, 1, 1), squash=(1, 1, 1)):
-        def fn(u, v):
-            th = v * math.pi
-            ph = u * 2 * math.pi
-            return (cx + r * squash[0] * math.sin(th) * math.cos(ph),
-                    cy + r * squash[1] * math.cos(th),
-                    cz + r * squash[2] * math.sin(th) * math.sin(ph))
-        start = len(self.p)
-        self.surface(fn, seg, rings, uv, flip=True)
-        for k in range(start, len(self.p)):
-            px, py, pz = self.p[k]
-            self.n[k] = normalize3(((px - cx) / squash[0], (py - cy) / squash[1], (pz - cz) / squash[2]))
-
-    def cylinder_y(self, cx, cz, y0, y1, r0, r1, seg=32, uv=(0, 0, 1, 1), caps=True):
+    def sphere(self, cx, cy, cz, r, segs=32, rings=20, deform=None, uv=(0, 0, 1, 1)):
         u0, v0, u1, v1 = uv
-        ring0, ring1 = [], []
-        for s in range(seg + 1):
-            a = 2 * math.pi * s / seg
-            ring0.append(self.v((cx + r0 * math.cos(a), y0, cz + r0 * math.sin(a)), (u0 + (u1 - u0) * s / seg, v1)))
-            ring1.append(self.v((cx + r1 * math.cos(a), y1, cz + r1 * math.sin(a)), (u0 + (u1 - u0) * s / seg, v0)))
-        for s in range(seg):
-            self.idx.extend([ring0[s], ring0[s + 1], ring1[s + 1], ring0[s], ring1[s + 1], ring1[s]])
-        if caps:
-            for (ring, y, ny) in ((ring1, y1, 1.0), (ring0, y0, -1.0)):
-                ci = self.v((cx, y, cz), (0.5, 0.5), (0, ny, 0))
-                for s in range(seg):
-                    a = self.v(self.p[ring[s]], (0.5, 0.5), (0, ny, 0))
-                    b = self.v(self.p[ring[s + 1]], (0.5, 0.5), (0, ny, 0))
-                    if ny > 0:
-                        self.tri(ci, b, a)
-                    else:
-                        self.tri(ci, a, b)
+        grid = []
+        for j in range(rings + 1):
+            phi = math.pi * j / rings
+            row = []
+            for i in range(segs + 1):
+                th = 2 * math.pi * i / segs
+                nx = math.sin(phi) * math.cos(th)
+                ny = math.cos(phi)
+                nz = math.sin(phi) * math.sin(th)
+                rr = r * (deform(nx, ny, nz) if deform else 1.0)
+                row.append(self.v((cx + rr * nx, cy + rr * ny, cz + rr * nz),
+                                  (u0 + (u1 - u0) * (i / segs), v0 + (v1 - v0) * (j / rings))))
+            grid.append(row)
+        for j in range(rings):
+            for i in range(segs):
+                self.quad(grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i])
 
-    def export(self, fname, name, img, double_sided=False, base_color=(1, 1, 1, 1)):
-        normals = recompute_normals(self.p, self.idx)
-        for k, n in enumerate(self.n):
-            if n is not None:
-                normals[k] = normalize3(n)
-        # fix flipped explicit normals: keep explicit ones (they encode outward direction)
-        write_glb(os.path.join(OUT_DIR, fname), name, self.p, normals, self.uv, self.idx, img,
-                  base_color=base_color, double_sided=double_sided)
-        img.convert("RGB").save(os.path.join("/workspace/tex_upgrade/tex_" + fname.replace(".glb", ".png")))
+    def cylinder_y(self, cx, cz, y0, y1, r0, r1, segs=48, uv=(0, 0, 1, 1), top_uv=(0.5, 0.58, 0.36)):
+        u0, v0, u1, v1 = uv
+        bot, top = [], []
+        for s in range(segs + 1):
+            a = 2 * math.pi * s / segs
+            ca, sa = math.cos(a), math.sin(a)
+            u = u0 + (u1 - u0) * (s / segs)
+            bot.append(self.v((cx + r0 * ca, y0, cz + r0 * sa), (u, v1), (ca, 0, sa)))
+            top.append(self.v((cx + r1 * ca, y1, cz + r1 * sa), (u, v0), (ca, 0, sa)))
+        for s in range(segs):
+            self.quad(bot[s], bot[s + 1], top[s + 1], top[s])
+        # Planar-mapped top & bottom caps so marble veining is crisp on top surface
+        tu, tv, tr = top_uv
+        ct = self.v((cx, y1, cz), (tu, tv), (0, 1, 0))
+        cb = self.v((cx, y0, cz), (tu, tv), (0, -1, 0))
+        t_ring, b_ring = [], []
+        for s in range(segs + 1):
+            a = 2 * math.pi * s / segs
+            ca, sa = math.cos(a), math.sin(a)
+            t_ring.append(self.v((cx + r1 * ca, y1, cz + r1 * sa), (tu + tr * ca, tv + tr * sa), (0, 1, 0)))
+            b_ring.append(self.v((cx + r0 * ca, y0, cz + r0 * sa), (tu + tr * ca, tv + tr * sa), (0, -1, 0)))
+        for s in range(segs):
+            self.tri(ct, t_ring[s + 1], t_ring[s])
+            self.tri(cb, b_ring[s], b_ring[s + 1])
 
-
-def noise_img(base, amp, seed=1, size=256):
-    rnd = random.Random(seed)
-    img = Image.new("RGBA", (size, size))
-    px = img.load()
-    for y in range(size):
-        for x in range(size):
-            d = rnd.randint(-amp, amp)
-            px[x, y] = tuple(max(0, min(255, c + d)) for c in base[:3]) + (255,)
-    return img
-
-
-def blotches(draw, n, colors, rmin, rmax, seed=3, size=256):
-    rnd = random.Random(seed)
-    for _ in range(n):
-        x, y = rnd.randrange(size), rnd.randrange(size)
-        r = rnd.randint(rmin, rmax)
-        c = rnd.choice(colors)
-        draw.ellipse([x - r, y - r, x + r, y + r], fill=c)
-
-
-# ---------------------------------------------------------------- textures
-def tex_glider():
-    img = noise_img((238, 240, 236), 5, 11)
-    d = ImageDraw.Draw(img)
-    # u along fuselage stations, v around; paint stripes
-    d.rectangle([0, 0, 255, 40], fill=(214, 48, 42, 255))
-    d.rectangle([0, 214, 255, 255], fill=(214, 48, 42, 255))
-    d.rectangle([0, 44, 255, 50], fill=(32, 70, 140, 255))
-    d.rectangle([0, 206, 255, 212], fill=(32, 70, 140, 255))
-    # panel seams
-    for x in range(16, 256, 32):
-        d.line([(x, 0), (x, 255)], fill=(170, 176, 182, 255), width=1)
-    for y in (80, 128, 176):
-        d.line([(0, y), (255, y)], fill=(186, 190, 196, 255), width=1)
-    # rivets
-    for x in range(20, 256, 32):
-        for y in range(60, 200, 12):
-            d.point((x + 3, y), fill=(120, 126, 134, 255))
-    # canopy band (dark tinted glass) around middle v and front u
-    d.rectangle([150, 104, 214, 152], fill=(38, 70, 110, 255), outline=(20, 30, 50, 255), width=2)
-    d.line([(182, 104), (182, 152)], fill=(150, 190, 230, 255), width=2)
-    return img
+    def export(self, filename, name, img, double_sided=False):
+        nrm = recompute_normals(self.p, self.idx)
+        for i, en in enumerate(self.n):
+            if en is not None:
+                nrm[i] = en
+        write_glb(os.path.join(OUT_DIR, filename), name, self.p, nrm, self.uv, self.idx, img, double_sided=double_sided)
 
 
-def tex_valley():
-    img = noise_img((86, 138, 62), 10, 5)
-    d = ImageDraw.Draw(img)
-    # meadow patches
-    blotches(d, 90, [(96, 150, 66, 255), (74, 124, 54, 255), (110, 160, 72, 255)], 6, 18, 7)
-    # contour lines
-    for k in range(7):
-        pts = []
-        for x in range(0, 257, 4):
-            y = 18 + k * 36 + 9 * math.sin(x * 0.035 + k * 1.3) + 4 * math.sin(x * 0.11 + k)
-            pts.append((x, y))
-        d.line(pts, fill=(58, 96, 44, 255), width=2)
-    # runway strip across v in [0.42, 0.58] -> rows 107..148
-    d.rectangle([0, 106, 255, 150], fill=(62, 64, 68, 255))
-    for x in range(6, 256, 26):
-        d.rectangle([x, 126, x + 14, 130], fill=(240, 240, 236, 255))
-    d.line([(0, 109), (255, 109)], fill=(230, 230, 226, 255), width=2)
-    d.line([(0, 147), (255, 147)], fill=(230, 230, 226, 255), width=2)
-    for x in range(4, 30, 5):
-        d.rectangle([x, 114, x + 2, 142], fill=(236, 236, 232, 255))
-        d.rectangle([255 - x - 2, 114, 255 - x, 142], fill=(236, 236, 232, 255))
-    return img
+# ---------------- 512x512 Realistic fBm Procedural Textures ----------------
+def tex_glider_512():
+    S = 512
+    f = fbm2d(S, 5, 8, seed=11)
+    rgb = np.zeros((S, S, 3), dtype=np.float32)
+    # Clean composite aircraft white with subtle satin micro-grain
+    rgb[..., 0] = 0.91 + 0.04 * (f - 0.5)
+    rgb[..., 1] = 0.93 + 0.04 * (f - 0.5)
+    rgb[..., 2] = 0.95 + 0.04 * (f - 0.5)
+    # Subtle panel seams
+    for x in range(48, S, 64):
+        rgb[:, x:x+2, :] *= 0.86
+    for y in range(64, S, 64):
+        rgb[y:y+1, :, :] *= 0.90
+    # Crimson racing stripe band (v in [0.42, 0.56]) + dark navy pinstripe
+    rgb[214:282, :, :] = [0.80, 0.14, 0.14]
+    rgb[208:214, :, :] = [0.10, 0.22, 0.42]
+    rgb[282:288, :, :] = [0.10, 0.22, 0.42]
+    # Wingtip crimson accent (u in [0.86, 1.0])
+    rgb[:, 440:, :] = [0.82, 0.15, 0.15]
+    # Deep tinted glass canopy region (u in [0.0, 0.30], v in [0.0, 0.28])
+    yy, xx = np.mgrid[0:144, 0:156].astype(np.float32)
+    sheen = np.exp(-((yy / 144.0 - 0.32) ** 2) * 18.0) * 0.35
+    rgb[0:144, 0:156, 0] = 0.10 + sheen * 0.7
+    rgb[0:144, 0:156, 1] = 0.22 + sheen * 0.9
+    rgb[0:144, 0:156, 2] = 0.38 + sheen * 1.1
+    return arr_to_rgba(rgb)
 
 
-def tex_boulder():
-    img = noise_img((128, 126, 118), 14, 9)
-    d = ImageDraw.Draw(img)
-    rnd = random.Random(4)
-    for _ in range(40):
-        x, y = rnd.randrange(256), rnd.randrange(256)
-        pts = [(x + rnd.randint(-18, 18), y + rnd.randint(-12, 12)) for _ in range(5)]
-        d.line(pts, fill=(86, 84, 80, 255), width=2)
-    blotches(d, 60, [(78, 116, 52, 255), (92, 132, 58, 255), (64, 100, 46, 255), (110, 140, 70, 255)], 5, 16, 12)
-    blotches(d, 25, [(150, 148, 140, 255)], 2, 5, 13)
-    return img
+def tex_valley_512():
+    S = 512
+    f1 = fbm2d(S, 6, 4, seed=21)
+    f2 = fbm2d(S, 5, 16, seed=22)
+    f3 = fbm2d(S, 4, 48, seed=23)
+    rgb = np.zeros((S, S, 3), dtype=np.float32)
+    # Lush alpine grass meadow with soft natural color variation (zero jagged contour lines)
+    t = np.clip(0.55 * f1 + 0.30 * f2 + 0.15 * f3, 0.0, 1.0)
+    rgb[..., 0] = 0.22 + 0.24 * t
+    rgb[..., 1] = 0.38 + 0.28 * t
+    rgb[..., 2] = 0.16 + 0.10 * t
+    # Subtle warmer dry-grass patches
+    dry = np.clip((f1 - 0.58) * 3.0, 0.0, 1.0)
+    rgb[..., 0] = rgb[..., 0] * (1 - 0.35 * dry) + 0.56 * (0.35 * dry)
+    rgb[..., 1] = rgb[..., 1] * (1 - 0.35 * dry) + 0.54 * (0.35 * dry)
+    rgb[..., 2] = rgb[..., 2] * (1 - 0.35 * dry) + 0.26 * (0.35 * dry)
+    # Crisp dark asphalt airstrip runway (u in [0.06, 0.23])
+    x0, x1 = 30, 120
+    asph = fbm2d(S, 5, 32, seed=24)
+    # Soft gravel shoulder blend
+    rgb[:, x0-5:x0, :] = 0.44 + 0.08 * asph[:, x0-5:x0, None]
+    rgb[:, x1:x1+5, :] = 0.44 + 0.08 * asph[:, x1:x1+5, None]
+    base_a = 0.18 + 0.06 * asph[:, x0:x1]
+    rgb[:, x0:x1, 0] = base_a
+    rgb[:, x0:x1, 1] = base_a * 1.02
+    rgb[:, x0:x1, 2] = base_a * 1.08
+    # White edge markings
+    rgb[:, x0+3:x0+6, :] = 0.90
+    rgb[:, x1-6:x1-3, :] = 0.90
+    # Dashed centerline
+    cx = (x0 + x1) // 2
+    for y in range(20, S - 40, 48):
+        rgb[y:y+24, cx-2:cx+2, :] = 0.92
+    # Piano-key threshold markings at runway end
+    for kx in range(x0 + 10, x1 - 10, 10):
+        rgb[16:48, kx:kx+5, :] = 0.92
+        rgb[S-48:S-16, kx:kx+5, :] = 0.92
+    return arr_to_rgba(rgb)
 
 
-def tex_meadow():
-    img = noise_img((92, 124, 54), 12, 21)
-    d = ImageDraw.Draw(img)
-    blotches(d, 120, [(80, 108, 46, 255), (104, 136, 60, 255), (70, 96, 42, 255)], 4, 14, 22)
-    rnd = random.Random(23)
-    for _ in range(160):
-        x, y = rnd.randrange(256), rnd.randrange(256)
-        r = rnd.randint(3, 9)
-        d.ellipse([x - r, y - r // 2, x + r, y + r // 2], fill=(104, 78, 50, 255))
-    for _ in range(700):
-        x, y = rnd.randrange(256), rnd.randrange(256)
-        d.line([(x, y), (x + rnd.randint(-2, 2), y - rnd.randint(3, 7))], fill=(120, 160, 70, 255))
-    return img
+def tex_boulder_512():
+    S = 512
+    f1 = fbm2d(S, 6, 4, seed=31)
+    f2 = fbm2d(S, 5, 24, seed=32)
+    cr = ridged2d(S, 5, 8, seed=33)
+    # Fine granite mineral speckle
+    speck = fbm2d(S, 3, 64, seed=34)
+    base = 0.36 + 0.24 * f1 + 0.12 * (f2 - 0.5) + 0.10 * (speck - 0.5)
+    # Darken fine crevices
+    crack_mask = np.clip((cr - 0.72) * 3.5, 0.0, 0.65)
+    base *= (1.0 - 0.55 * crack_mask)
+    rgb = np.stack([base * 1.01, base * 1.00, base * 0.97], axis=-1)
+    # Natural feathered moss patina driven by multi-octave fBm (NO flat green circles)
+    moss_n = fbm2d(S, 6, 5, seed=35)
+    moss = np.clip((moss_n - 0.56) * 4.5, 0.0, 1.0) * (0.55 + 0.45 * f2)
+    rgb[..., 0] = rgb[..., 0] * (1 - moss) + (0.20 + 0.10 * f2) * moss
+    rgb[..., 1] = rgb[..., 1] * (1 - moss) + (0.36 + 0.14 * f2) * moss
+    rgb[..., 2] = rgb[..., 2] * (1 - moss) + (0.14 + 0.06 * f2) * moss
+    return arr_to_rgba(rgb)
 
 
-def tex_blade():
-    img = Image.new("RGBA", (256, 256))
-    px = img.load()
-    rnd = random.Random(31)
-    for y in range(256):
-        t = 1.0 - y / 255.0  # v=0 top of texture = tip? use v: y=0 tip (light), y=255 root (dark)
-        for x in range(256):
-            edge = abs(x - 128) / 128.0
-            r = 40 + 110 * t
-            g = 92 + 130 * t
-            b = 30 + 30 * t
-            vein = 18 if (x % 32) < 3 else 0
-            n = rnd.randint(-6, 6)
-            px[x, y] = (int(max(0, r - 30 * edge + vein + n)), int(max(0, g - 30 * edge + vein + n)),
-                        int(max(0, b - 10 * edge + n)), 255)
-    d = ImageDraw.Draw(img)
-    d.line([(128, 0), (128, 255)], fill=(190, 226, 120, 255), width=4)
-    return img
+def tex_meadow_512():
+    S = 512
+    f1 = fbm2d(S, 6, 5, seed=41)
+    f2 = fbm2d(S, 5, 20, seed=42)
+    f3 = fbm2d(S, 4, 64, seed=43)
+    rgb = np.zeros((S, S, 3), dtype=np.float32)
+    # Lush lawn base with fine grass texture
+    t = 0.5 * f1 + 0.3 * f2 + 0.2 * f3
+    rgb[..., 0] = 0.18 + 0.20 * t
+    rgb[..., 1] = 0.36 + 0.26 * t
+    rgb[..., 2] = 0.12 + 0.08 * t
+    # Soft natural loamy soil patches
+    soil_n = fbm2d(S, 5, 6, seed=44)
+    soil = np.clip((soil_n - 0.62) * 5.0, 0.0, 0.85)
+    rgb[..., 0] = rgb[..., 0] * (1 - soil) + (0.34 + 0.10 * f3) * soil
+    rgb[..., 1] = rgb[..., 1] * (1 - soil) + (0.25 + 0.08 * f3) * soil
+    rgb[..., 2] = rgb[..., 2] * (1 - soil) + (0.15 + 0.05 * f3) * soil
+    return arr_to_rgba(rgb)
 
 
-def tex_chassis():
-    img = noise_img((206, 92, 38), 5, 41)   # burnt orange body
-    d = ImageDraw.Draw(img)
-    # lower rocker band dark (v around middle -> sides). Use horizontal bands.
-    d.rectangle([0, 196, 255, 255], fill=(42, 44, 50, 255))
-    d.rectangle([0, 188, 255, 196], fill=(224, 226, 230, 255))
-    # roof band light (top)
-    d.rectangle([0, 0, 255, 58], fill=(232, 230, 222, 255))
-    d.rectangle([0, 58, 255, 64], fill=(40, 42, 48, 255))
-    # windows band
-    d.rectangle([0, 70, 255, 118], fill=(46, 78, 112, 255))
-    for x in range(0, 256, 52):
-        d.rectangle([x, 70, x + 5, 118], fill=(28, 30, 36, 255))
-    d.line([(0, 74), (255, 74)], fill=(140, 180, 220, 255), width=2)
-    # door seams
-    for x in (70, 128, 186):
-        d.line([(x, 118), (x, 196)], fill=(120, 48, 18, 255), width=2)
-    # headlight / tail light spots at ends
-    d.rectangle([4, 130, 26, 160], fill=(255, 248, 200, 255), outline=(80, 80, 80, 255), width=2)
-    d.rectangle([230, 130, 252, 160], fill=(220, 36, 36, 255), outline=(80, 20, 20, 255), width=2)
-    return img
+def tex_blade_512():
+    S = 512
+    yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / float(S)
+    # v=0 tip (bright sunlit yellow-green), v=1 root (rich deep emerald)
+    vein = 0.5 + 0.5 * np.cos((xx - 0.5) * 28.0)
+    midrib = np.exp(-((xx - 0.5) * 18.0) ** 2)
+    f = fbm2d(S, 4, 16, seed=47)
+    r = (0.48 * (1 - yy) + 0.14 * yy) + 0.05 * midrib + 0.04 * (f - 0.5)
+    g = (0.78 * (1 - yy) + 0.36 * yy) + 0.07 * midrib + 0.03 * vein + 0.05 * (f - 0.5)
+    b = (0.16 * (1 - yy) + 0.10 * yy) + 0.02 * midrib
+    return arr_to_rgba(np.stack([r, g, b], axis=-1))
 
 
-def tex_wheel():
-    """u = around circumference, v = across width: sidewall | tread | sidewall; hub drawn on side caps via uv (0..0.25)."""
-    img = noise_img((34, 34, 38), 4, 51)
-    d = ImageDraw.Draw(img)
-    # tread blocks
-    for x in range(0, 256, 16):
-        off = 10 if (x // 16) % 2 else 0
-        d.polygon([(x, 70 + off), (x + 10, 62 + off), (x + 12, 120), (x + 2, 124)], fill=(58, 58, 64, 255))
-        d.polygon([(x, 150 - off), (x + 10, 142 - off), (x + 12, 196), (x + 2, 192)], fill=(58, 58, 64, 255))
-    d.rectangle([0, 124, 255, 134], fill=(22, 22, 26, 255))
-    # sidewall lettering band
-    for y in (30, 222):
-        d.line([(0, y), (255, y)], fill=(70, 70, 76, 255), width=3)
-    for x in range(8, 256, 24):
-        d.rectangle([x, 40, x + 10, 46], fill=(120, 120, 126, 255))
-        d.rectangle([x, 210, x + 10, 216], fill=(120, 120, 126, 255))
-    return img
+def tex_chassis_512():
+    S = 512
+    f = fbm2d(S, 5, 16, seed=51)
+    rgb = np.zeros((S, S, 3), dtype=np.float32)
+    # Region A (v in [0, 0.35], rows 0..180): Metallic rally terracotta / burnt orange SUV paint
+    rgb[0:180, :, 0] = 0.80 + 0.05 * (f[0:180, :] - 0.5)
+    rgb[0:180, :, 1] = 0.30 + 0.03 * (f[0:180, :] - 0.5)
+    rgb[0:180, :, 2] = 0.10 + 0.02 * (f[0:180, :] - 0.5)
+    # Subtle silver racing pinstripe along mid-body
+    rgb[148:158, :, :] = [0.88, 0.89, 0.90]
+    # Crisp door seam lines
+    for x in (170, 340):
+        rgb[0:180, x:x+2, :] *= 0.55
+    # Region B (v in [0.35, 0.65], rows 180..332): Matte charcoal lower cladding / bumpers / fenders / grille
+    c_base = 0.14 + 0.04 * (f[180:332, :] - 0.5)
+    rgb[180:332, :, 0] = c_base
+    rgb[180:332, :, 1] = c_base * 1.03
+    rgb[180:332, :, 2] = c_base * 1.08
+    # Subtle horizontal grille slats in left half of Region B
+    for y in range(190, 324, 10):
+        rgb[y:y+3, 0:256, :] *= 0.65
+    # Region C (u in [0, 0.5], v in [0.65, 1.0], rows 332..512, cols 0..256): Dark tinted automotive glass
+    yy, xx = np.mgrid[0:180, 0:256].astype(np.float32)
+    diag = np.exp(-(((xx / 256.0) * 0.7 + (yy / 180.0) * 0.6 - 0.55) ** 2) * 14.0) * 0.24
+    rgb[332:512, 0:256, 0] = 0.09 + diag * 0.8
+    rgb[332:512, 0:256, 1] = 0.16 + diag * 0.95
+    rgb[332:512, 0:256, 2] = 0.26 + diag * 1.15
+    # Subtle black window frame border
+    rgb[332:340, 0:256, :] = 0.08
+    rgb[504:512, 0:256, :] = 0.08
+    rgb[332:512, 0:8, :] = 0.08
+    rgb[332:512, 248:256, :] = 0.08
+    # Region D (u in [0.5, 0.75], v in [0.65, 1.0]): Warm bright LED headlights
+    rgb[332:512, 256:384, 0] = 0.98
+    rgb[332:512, 256:384, 1] = 0.94
+    rgb[332:512, 256:384, 2] = 0.78
+    # Region E (u in [0.75, 1.0], v in [0.65, 1.0]): Deep ruby LED taillights
+    rgb[332:512, 384:512, 0] = 0.90
+    rgb[332:512, 384:512, 1] = 0.10
+    rgb[332:512, 384:512, 2] = 0.10
+    return arr_to_rgba(rgb)
 
 
-def tex_hub():
-    img = Image.new("RGBA", (256, 256), (40, 40, 44, 255))
-    d = ImageDraw.Draw(img)
-    cx = cy = 128
-    d.ellipse([8, 8, 248, 248], fill=(30, 30, 34, 255))
-    d.ellipse([40, 40, 216, 216], fill=(176, 180, 186, 255), outline=(90, 94, 100, 255), width=3)
-    for k in range(6):
-        a = k * math.pi / 3
-        x1, y1 = cx + 80 * math.cos(a - 0.18), cy + 80 * math.sin(a - 0.18)
-        x2, y2 = cx + 80 * math.cos(a + 0.18), cy + 80 * math.sin(a + 0.18)
-        d.polygon([(cx, cy), (x1, y1), (x2, y2)], fill=(70, 74, 80, 255))
-    d.ellipse([104, 104, 152, 152], fill=(210, 214, 220, 255), outline=(90, 94, 100, 255), width=3)
-    for k in range(5):
-        a = k * 2 * math.pi / 5
-        x, y = cx + 16 * math.cos(a), cy + 16 * math.sin(a)
-        d.ellipse([x - 4, y - 4, x + 4, y + 4], fill=(60, 62, 68, 255))
-    return img
+def tex_wheel_512():
+    S = 512
+    f = fbm2d(S, 5, 24, seed=61)
+    rgb = np.zeros((S, S, 3), dtype=np.float32)
+    # Left half (u in [0, 0.5], cols 0..256): Chunky off-road rubber tread
+    base = 0.11 + 0.03 * (f[:, 0:256] - 0.5)
+    rgb[:, 0:256, 0] = base
+    rgb[:, 0:256, 1] = base
+    rgb[:, 0:256, 2] = base * 1.06
+    # Deep off-road chevron tread blocks along u (circumference)
+    for y in range(0, S, 24):
+        rgb[y:y+14, 16:120, :] = 0.18
+        rgb[(y+12)%S:min(S, (y+12)%S+14), 136:240, :] = 0.18
+    # Circumferential drainage grooves
+    rgb[:, 122:134, :] = 0.06
+    # Right half (u in [0.5, 1.0], cols 256..512): Brushed satin alloy rim & brake disc
+    yy, xx = np.mgrid[0:S, 0:256].astype(np.float32)
+    dx = (xx - 128.0) / 128.0
+    dy = (yy - 256.0) / 256.0
+    rad = np.sqrt(dx * dx + dy * dy)
+    ang = np.arctan2(dy, dx)
+    # Brushed metallic silver alloy
+    m = 0.68 + 0.06 * np.sin(rad * 40.0) + 0.04 * (f[:, 256:512] - 0.5)
+    # Dark brake rotor cutouts between 5 spokes
+    spoke = np.abs(np.cos(ang * 2.5))
+    is_cutout = (rad > 0.25) & (rad < 0.78) & (spoke < 0.55)
+    m = np.where(is_cutout, 0.16, m)
+    # Center lug cap
+    m = np.where(rad < 0.16, 0.22, m)
+    rgb[:, 256:512, 0] = m * 0.96
+    rgb[:, 256:512, 1] = m * 0.98
+    rgb[:, 256:512, 2] = m * 1.03
+    return arr_to_rgba(rgb)
 
 
-def tex_road():
-    img = noise_img((66, 68, 72), 9, 61)
-    d = ImageDraw.Draw(img)
-    # v across road width: shoulders, lane edges, center dashed line
-    d.rectangle([0, 0, 255, 26], fill=(96, 92, 70, 255))
-    d.rectangle([0, 230, 255, 255], fill=(96, 92, 70, 255))
-    d.line([(0, 34), (255, 34)], fill=(232, 232, 226, 255), width=4)
-    d.line([(0, 222), (255, 222)], fill=(232, 232, 226, 255), width=4)
-    for x in range(0, 256, 48):
-        d.rectangle([x, 125, x + 28, 131], fill=(236, 236, 230, 255))
-    return img
+def tex_road_512():
+    S = 512
+    f1 = fbm2d(S, 6, 12, seed=71)
+    f2 = fbm2d(S, 4, 64, seed=72)
+    # Realistic fine aggregate asphalt
+    a = 0.22 + 0.06 * (f1 - 0.5) + 0.07 * (f2 - 0.5)
+    rgb = np.stack([a, a * 1.01, a * 1.04], axis=-1)
+    # Subtle darker tire wear tracks
+    for yc in (165, 347):
+        yy = np.arange(S, dtype=np.float32)[:, None]
+        wear = np.exp(-((yy - yc) / 38.0) ** 2) * 0.045
+        rgb -= wear[..., None]
+    # Gravel/earth verges at v edges
+    rgb[0:32, :, :] = np.stack([0.36 + 0.08*f2[0:32], 0.34 + 0.08*f2[0:32], 0.26 + 0.06*f2[0:32]], axis=-1)
+    rgb[S-32:S, :, :] = np.stack([0.36 + 0.08*f2[S-32:S], 0.34 + 0.08*f2[S-32:S], 0.26 + 0.06*f2[S-32:S]], axis=-1)
+    # Solid white shoulder lines with slight weathered grain
+    paint_grain = 0.86 + 0.08 * f2
+    rgb[44:58, :, :] = paint_grain[44:58, :, None]
+    rgb[S-58:S-44, :, :] = paint_grain[S-58:S-44, :, None]
+    # Dashed white center line
+    for x in range(16, S, 128):
+        rgb[S//2-6:S//2+6, x:x+68, :] = paint_grain[S//2-6:S//2+6, x:x+68, None]
+    return arr_to_rgba(rgb)
 
 
-def tex_bump():
-    img = Image.new("RGBA", (256, 256), (240, 196, 30, 255))
-    d = ImageDraw.Draw(img)
-    for k in range(-8, 16):
-        x = k * 32
-        d.polygon([(x, 0), (x + 16, 0), (x + 16 - 256, 256), (x - 256, 256)], fill=(28, 28, 30, 255))
-    return img
+def tex_bump_512():
+    S = 512
+    f = fbm2d(S, 5, 24, seed=76)
+    yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / float(S)
+    # Wide, bold, smooth anti-aliased diagonal safety stripes (no skinny moire!)
+    phase = (xx * 3.0 + yy * 3.0) % 1.0
+    # Smooth step between yellow and charcoal
+    s1 = np.clip((phase - 0.02) / 0.04, 0.0, 1.0)
+    s2 = np.clip((0.52 - phase) / 0.04, 0.0, 1.0)
+    is_yel = s1 * s2
+    grime = 0.90 + 0.14 * (f - 0.5)
+    r = (0.13 * (1 - is_yel) + 0.92 * is_yel) * grime
+    g = (0.14 * (1 - is_yel) + 0.72 * is_yel) * grime
+    b = (0.16 * (1 - is_yel) + 0.08 * is_yel) * grime
+    return arr_to_rgba(np.stack([r, g, b], axis=-1))
 
 
-def tex_granite():
-    img = noise_img((138, 136, 132), 12, 71)
-    d = ImageDraw.Draw(img)
-    rnd = random.Random(72)
-    for _ in range(2600):
-        x, y = rnd.randrange(256), rnd.randrange(256)
-        c = rnd.choice([(70, 70, 74, 255), (190, 188, 182, 255), (110, 106, 100, 255), (160, 156, 150, 255)])
-        r = rnd.choice([1, 1, 2, 3])
-        d.ellipse([x - r, y - r, x + r, y + r], fill=c)
-    # weathering cracks
-    for _ in range(9):
-        x, y = rnd.randrange(256), rnd.randrange(256)
-        pts = [(x, y)]
-        for _ in range(6):
-            x += rnd.randint(-20, 20); y += rnd.randint(4, 22)
-            pts.append((x, y))
-        d.line(pts, fill=(60, 58, 56, 255), width=2)
-    blotches(d, 18, [(96, 118, 70, 255), (84, 106, 62, 255)], 4, 12, 73)
-    return img
+def tex_granite_512():
+    S = 512
+    f1 = fbm2d(S, 6, 4, seed=81)
+    f2 = fbm2d(S, 5, 16, seed=82)
+    f3 = fbm2d(S, 4, 64, seed=83)
+    cr = ridged2d(S, 5, 8, seed=84)
+    # Realistic weathered cool granite / basalt mineral texture (ZERO green dots!)
+    base = 0.34 + 0.20 * (f1 - 0.5) + 0.16 * (f2 - 0.5) + 0.18 * (f3 - 0.5)
+    # Subtle quartz bright specks & biotite dark specks
+    bright = np.clip((f3 - 0.68) * 3.2, 0.0, 0.25)
+    dark = np.clip((0.32 - f3) * 3.2, 0.0, 0.22)
+    val = base + bright - dark
+    # Fine geological micro-cracks
+    crack = np.clip((cr - 0.76) * 4.5, 0.0, 0.75)
+    val *= (1.0 - 0.60 * crack)
+    rgb = np.stack([val * 0.98, val * 0.99, val * 1.03], axis=-1)
+    return arr_to_rgba(rgb)
 
 
-def tex_crystal_cut():
-    img = noise_img((214, 96, 48), 10, 81)
-    d = ImageDraw.Draw(img)
-    rnd = random.Random(82)
-    # crystalline facets
-    for _ in range(70):
-        x, y = rnd.randrange(256), rnd.randrange(256)
-        s = rnd.randint(10, 30)
-        c = rnd.choice([(236, 124, 62, 255), (188, 70, 40, 255), (248, 170, 96, 255), (255, 214, 150, 255), (170, 56, 36, 255)])
-        pts = [(x + rnd.randint(-s, s), y + rnd.randint(-s, s)) for _ in range(rnd.randint(4, 6))]
-        d.polygon(pts, fill=c, outline=(130, 40, 28, 255))
-    for _ in range(40):
-        x, y = rnd.randrange(256), rnd.randrange(256)
-        d.line([(x, y), (x + rnd.randint(-14, 14), y + rnd.randint(-14, 14))], fill=(255, 236, 200, 255), width=1)
-    return img
+def tex_crystal_cut_512():
+    S = 512
+    f1 = fbm2d(S, 6, 6, seed=86)
+    f2 = fbm2d(S, 5, 24, seed=87)
+    r1 = ridged2d(S, 5, 10, seed=88)
+    r2 = ridged2d(S, 4, 32, seed=89)
+    # Freshly fractured warm terracotta / ochre crystalline rock interior
+    facet = 0.55 * r1 + 0.45 * r2
+    glint = np.clip((r2 - 0.68) * 3.5, 0.0, 1.0)
+    r = 0.74 + 0.18 * (f1 - 0.5) + 0.12 * (facet - 0.5) + 0.16 * glint
+    g = 0.34 + 0.14 * (f1 - 0.5) + 0.10 * (facet - 0.5) + 0.18 * glint
+    b = 0.14 + 0.08 * (f2 - 0.5) + 0.06 * (facet - 0.5) + 0.12 * glint
+    return arr_to_rgba(np.stack([r, g, b], axis=-1))
 
 
-def tex_steel():
-    img = noise_img((150, 156, 164), 4, 91)
-    d = ImageDraw.Draw(img)
-    rnd = random.Random(92)
-    for _ in range(900):
-        y = rnd.randrange(256)
-        x = rnd.randrange(256)
-        l = rnd.randint(10, 60)
-        g = rnd.randint(-22, 22)
-        d.line([(x, y), (x + l, y)], fill=(max(0, 150 + g), max(0, 156 + g), max(0, 164 + g), 255))
-    # warning rivets band
-    d.rectangle([0, 112, 255, 144], fill=(236, 190, 30, 255))
-    for k in range(-4, 12):
-        x = k * 32
-        d.polygon([(x, 112), (x + 14, 112), (x + 14 - 32, 144), (x - 32, 144)], fill=(26, 26, 28, 255))
-    for x in range(10, 256, 22):
-        for y in (20, 236):
-            d.ellipse([x - 5, y - 5, x + 5, y + 5], fill=(96, 100, 108, 255), outline=(210, 214, 220, 255), width=1)
-    return img
+def tex_steel_512():
+    S = 512
+    f = fbm2d(S, 5, 16, seed=91)
+    # Anisotropic brushed steel lines
+    row_noise = np.random.default_rng(92).normal(0.0, 0.035, (S, 1)).astype(np.float32)
+    base = 0.56 + 0.08 * (f - 0.5) + row_noise
+    rgb = np.stack([base * 0.96, base * 0.99, base * 1.05], axis=-1)
+    # Equator industrial hazard band & dark bolted seam
+    rgb[S//2-14:S//2+14, :, :] = [0.85, 0.68, 0.10]
+    for x in range(0, S, 32):
+        rgb[S//2-14:S//2+14, x:x+14, :] = [0.14, 0.16, 0.18]
+    rgb[S//2-17:S//2-14, :, :] = 0.18
+    rgb[S//2+14:S//2+17, :, :] = 0.18
+    return arr_to_rgba(rgb)
 
 
-def tex_slab():
-    img = noise_img((112, 112, 116), 8, 95)
-    d = ImageDraw.Draw(img)
-    for i in range(0, 257, 64):
-        d.line([(i, 0), (i, 255)], fill=(60, 60, 64, 255), width=3)
-        d.line([(0, i), (255, i)], fill=(60, 60, 64, 255), width=3)
-    blotches(d, 30, [(124, 122, 120, 255), (100, 100, 104, 255)], 4, 12, 96)
-    return img
+def tex_slab_512():
+    S = 512
+    f1 = fbm2d(S, 6, 6, seed=95)
+    f2 = fbm2d(S, 4, 48, seed=96)
+    base = 0.44 + 0.09 * (f1 - 0.5) + 0.06 * (f2 - 0.5)
+    rgb = np.stack([base * 0.97, base * 0.99, base * 1.03], axis=-1)
+    # Architectural concrete expansion joints
+    for k in (0, 256):
+        rgb[k:k+3, :, :] *= 0.58
+        rgb[:, k:k+3, :] *= 0.58
+    return arr_to_rgba(rgb)
 
 
-def tex_pedestal():
-    img = noise_img((150, 146, 140), 6, 101)
-    d = ImageDraw.Draw(img)
-    rnd = random.Random(102)
-    for _ in range(30):
-        x, y = rnd.randrange(256), rnd.randrange(256)
-        pts = [(x, y)]
-        for _ in range(5):
-            x += rnd.randint(-30, 30); y += rnd.randint(-20, 20)
-            pts.append((x, y))
-        d.line(pts, fill=(96, 90, 84, 255), width=1)
-    # brushed metal rim band
-    d.rectangle([0, 0, 255, 36], fill=(176, 180, 188, 255))
-    for y in range(2, 36, 3):
-        g = rnd.randint(-18, 18)
-        d.line([(0, y), (255, y)], fill=(176 + g, 180 + g, 188 + g, 255))
-    d.rectangle([0, 36, 255, 40], fill=(214, 176, 84, 255))
-    return img
+def tex_pedestal_512():
+    S = 512
+    f1 = fbm2d(S, 6, 5, seed=101)
+    f2 = fbm2d(S, 5, 20, seed=102)
+    v1 = ridged2d(S, 5, 6, seed=103)
+    # Deep Nero Marquina / charcoal luxury marble with delicate white-gold mineral veins
+    base = 0.14 + 0.07 * (f1 - 0.5) + 0.04 * (f2 - 0.5)
+    vein = np.clip((v1 - 0.78) * 5.2, 0.0, 1.0) ** 1.4
+    rgb = np.zeros((S, S, 3), dtype=np.float32)
+    rgb[..., 0] = base * 0.95 + vein * 0.62
+    rgb[..., 1] = base * 0.98 + vein * 0.56
+    rgb[..., 2] = base * 1.08 + vein * 0.44
+    # Satin brushed brass/titanium rim collar band (v in [0.0, 0.16], rows 0..82)
+    row_n = np.random.default_rng(104).normal(0.0, 0.025, (72, 1)).astype(np.float32)
+    rgb[0:72, :, 0] = 0.76 + row_n
+    rgb[0:72, :, 1] = 0.64 + row_n * 0.9
+    rgb[0:72, :, 2] = 0.36 + row_n * 0.6
+    rgb[72:82, :, :] = [0.22, 0.24, 0.28]
+    return arr_to_rgba(rgb)
 
 
-def tex_wax():
-    img = noise_img((236, 140, 96), 5, 111)
-    d = ImageDraw.Draw(img)
-    blotches(d, 40, [(246, 164, 118, 255), (222, 118, 82, 255)], 8, 22, 112)
-    return img
+def tex_wax_512():
+    S = 512
+    f1 = fbm2d(S, 5, 4, seed=111)
+    f2 = fbm2d(S, 4, 14, seed=112)
+    # Warm sculpted coral-amber translucent resin/wax
+    t = 0.65 * f1 + 0.35 * f2
+    rgb = np.zeros((S, S, 3), dtype=np.float32)
+    rgb[..., 0] = 0.88 + 0.10 * (t - 0.5)
+    rgb[..., 1] = 0.46 + 0.16 * (t - 0.5)
+    rgb[..., 2] = 0.30 + 0.10 * (t - 0.5)
+    return arr_to_rgba(rgb)
 
 
-def tex_pool_tile():
-    img = noise_img((206, 222, 226), 4, 121)
-    d = ImageDraw.Draw(img)
-    ts = 32
-    rnd = random.Random(122)
-    for r in range(8):
-        for c in range(8):
-            x0, y0 = c * ts, r * ts
-            shade = rnd.randint(-10, 10)
-            col = (70 + shade, 150 + shade, 186 + shade, 255) if (r + c) % 2 == 0 else (92 + shade, 170 + shade, 200 + shade, 255)
-            d.rectangle([x0 + 2, y0 + 2, x0 + ts - 2, y0 + ts - 2], fill=col)
-            d.line([(x0 + 3, y0 + 3), (x0 + ts - 4, y0 + 3)], fill=(170, 220, 236, 255))
-    # waterline band (darker) at bottom rows
-    return img
+def tex_pool_tile_512():
+    S = 512
+    f = fbm2d(S, 4, 16, seed=121)
+    tiles = 8
+    ts = S // tiles
+    rng = np.random.default_rng(122)
+    rgb = np.zeros((S, S, 3), dtype=np.float32)
+    for gy in range(tiles):
+        for gx in range(tiles):
+            y0, y1 = gy * ts, (gy + 1) * ts
+            x0, x1 = gx * ts, (gx + 1) * ts
+            dv = rng.uniform(-0.04, 0.04)
+            # Crisp cerulean ceramic glaze
+            rgb[y0:y1, x0:x1, 0] = 0.24 + dv + 0.03 * (f[y0:y1, x0:x1] - 0.5)
+            rgb[y0:y1, x0:x1, 1] = 0.56 + dv + 0.03 * (f[y0:y1, x0:x1] - 0.5)
+            rgb[y0:y1, x0:x1, 2] = 0.72 + dv + 0.03 * (f[y0:y1, x0:x1] - 0.5)
+            # Clean grout lines
+            rgb[y0:y0+3, x0:x1, :] = [0.76, 0.84, 0.90]
+            rgb[y0:y1, x0:x0+3, :] = [0.76, 0.84, 0.90]
+            # Subtle tile inner bevel shadow
+            rgb[y1-2:y1, x0+3:x1, :] *= 0.82
+            rgb[y0+3:y1, x1-2:x1, :] *= 0.82
+    return arr_to_rgba(rgb)
 
 
-def tex_wet_rock():
-    img = noise_img((78, 74, 70), 12, 131)
-    d = ImageDraw.Draw(img)
-    rnd = random.Random(132)
-    # horizontal strata
-    for y in range(0, 256, 18):
-        d.line([(0, y + rnd.randint(-3, 3)), (255, y + rnd.randint(-3, 3))], fill=(52, 50, 48, 255), width=2)
-    for _ in range(20):
-        x, y = rnd.randrange(256), rnd.randrange(256)
-        pts = [(x, y)]
-        for _ in range(5):
-            x += rnd.randint(-4, 4); y += rnd.randint(6, 20)
-            pts.append((x, y))
-        d.line(pts, fill=(40, 40, 42, 255), width=2)
-    blotches(d, 55, [(70, 104, 48, 255), (58, 90, 42, 255), (86, 118, 56, 255)], 5, 15, 133)
-    # wet sheen streaks
-    for _ in range(30):
-        x, y = rnd.randrange(256), rnd.randrange(256)
-        d.line([(x, y), (x, y + rnd.randint(10, 40))], fill=(120, 126, 130, 255), width=1)
-    return img
+def tex_wet_rock_512():
+    S = 512
+    f1 = fbm2d(S, 6, 4, seed=131)
+    f2 = fbm2d(S, 5, 20, seed=132)
+    cr = ridged2d(S, 5, 8, seed=133)
+    yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / float(S)
+    # Natural wet canyon basalt/slate with subtle warped bedding & damp streaks
+    strata = 0.5 + 0.5 * np.sin((yy * 4.5 + 1.35 * f1) * 2.0 * math.pi)
+    damp = fbm2d(S, 5, 10, seed=134)
+    f3 = fbm2d(S, 4, 48, seed=136)
+    base = 0.20 + 0.055 * strata + 0.12 * (f1 - 0.5) + 0.09 * (f2 - 0.5) + 0.06 * (f3 - 0.5) - 0.05 * damp
+    crack = np.clip((cr - 0.73) * 4.2, 0.0, 0.72)
+    base *= (1.0 - 0.58 * crack)
+    rgb = np.stack([base * 0.95, base * 0.99, base * 1.04], axis=-1)
+    # Organic moss gradient concentrated on damp rock pockets (ZERO stripes or polka dots)
+    moss_n = fbm2d(S, 6, 5, seed=135)
+    moss = np.clip((moss_n * 0.80 + strata * 0.20 - 0.56) * 3.8, 0.0, 0.78)
+    rgb[..., 0] = rgb[..., 0] * (1 - moss) + (0.16 + 0.08 * f2) * moss
+    rgb[..., 1] = rgb[..., 1] * (1 - moss) + (0.30 + 0.12 * f2) * moss
+    rgb[..., 2] = rgb[..., 2] * (1 - moss) + (0.14 + 0.05 * f2) * moss
+    return arr_to_rgba(rgb)
 
 
-def tex_lab_glass():
-    img = Image.new("RGBA", (256, 256), (206, 222, 230, 255))
-    d = ImageDraw.Draw(img)
-    # frosted noise
-    rnd = random.Random(141)
-    px = img.load()
-    for y in range(256):
-        for x in range(256):
-            n = rnd.randint(-8, 8)
-            px[x, y] = (206 + n, 222 + n, 230 + n, 255)
-    # graduation marks along u (vertical ticks), v across
-    for i in range(0, 256, 8):
-        major = (i % 40 == 0)
-        d.line([(i, 256 - (70 if major else 36)), (i, 255)], fill=(40, 70, 110, 255), width=3 if major else 2)
-    for i in range(0, 256, 40):
-        d.rectangle([i + 3, 150, i + 5, 156], fill=(40, 70, 110, 255))
-    return img
+def tex_lab_glass_512():
+    S = 512
+    f = fbm2d(S, 4, 24, seed=141)
+    rgb = np.zeros((S, S, 3), dtype=np.float32)
+    # Top half (v in [0.0, 0.48], rows 0..246): Clean frosted borosilicate glass
+    rgb[0:246, :, 0] = 0.80 + 0.04 * (f[0:246, :] - 0.5)
+    rgb[0:246, :, 1] = 0.88 + 0.04 * (f[0:246, :] - 0.5)
+    rgb[0:246, :, 2] = 0.94 + 0.04 * (f[0:246, :] - 0.5)
+    # Bottom-left (u in [0, 0.5], v in [0.52, 1.0]): Sleek brushed dark anodized aluminum lab stage
+    row_n = np.random.default_rng(142).normal(0.0, 0.015, (266, 1)).astype(np.float32)
+    rgb[246:512, 0:256, 0] = 0.24 + row_n
+    rgb[246:512, 0:256, 1] = 0.27 + row_n
+    rgb[246:512, 0:256, 2] = 0.32 + row_n
+    # Bottom-right (u in [0.5, 1.0], v in [0.52, 1.0]): Clean graduated scientific scale backplate
+    rgb[246:512, 256:512, 0] = 0.78 + 0.02 * (f[246:512, 256:512] - 0.5)
+    rgb[246:512, 256:512, 1] = 0.83 + 0.02 * (f[246:512, 256:512] - 0.5)
+    rgb[246:512, 256:512, 2] = 0.88 + 0.02 * (f[246:512, 256:512] - 0.5)
+    # Crisp horizontal millimeter graduation ticks along left & right edges of scale plate
+    for idx, y in enumerate(range(260, 504, 12)):
+        tw = 34 if (idx % 5 == 0) else 18
+        rgb[y:y+2, 266:266+tw, :] = [0.16, 0.26, 0.42]
+        rgb[y:y+2, 502-tw:502, :] = [0.16, 0.26, 0.42]
+    return arr_to_rgba(rgb)
 
 
-# ---------------------------------------------------------------- geometry helpers
-def airfoil_section(n=10):
-    pts = []
-    for i in range(n + 1):
-        x = i / n
-        pts.append(x)
-    return pts
-
-
-def wing(mb, root_le, span_dir, chord_dir, span, root_chord, tip_chord, thick, uv, sweep=0.0, n=8):
-    """Loft a wing: span_dir unit vector, chord_dir unit vector (leading->trailing)."""
-    def add(v, a, s):
-        return (v[0] + a[0] * s, v[1] + a[1] * s, v[2] + a[2] * s)
-    up = normalize3((span_dir[1] * chord_dir[2] - span_dir[2] * chord_dir[1],
-                     span_dir[2] * chord_dir[0] - span_dir[0] * chord_dir[2],
-                     span_dir[0] * chord_dir[1] - span_dir[1] * chord_dir[0]))
-    rings_top, rings_bot = [], []
-    stations = [0.0, 0.5, 1.0]
-    for st in stations:
-        chord = root_chord + (tip_chord - root_chord) * st
-        base = add(root_le, span_dir, span * st)
-        base = add(base, chord_dir, sweep * st)
-        top, bot = [], []
-        for i in range(n + 1):
-            xc = i / n
-            yt = 5 * thick * chord * (0.2969 * math.sqrt(xc) - 0.1260 * xc - 0.3516 * xc ** 2 + 0.2843 * xc ** 3 - 0.1015 * xc ** 4)
-            p = add(base, chord_dir, xc * chord)
-            top.append(mb.v(add(p, up, yt), (uv[0] + (uv[2] - uv[0]) * xc, uv[1] + (uv[3] - uv[1]) * st)))
-            bot.append(mb.v(add(p, up, -yt), (uv[0] + (uv[2] - uv[0]) * xc, uv[1] + (uv[3] - uv[1]) * (1 - st))))
-        rings_top.append(top)
-        rings_bot.append(bot)
-    for s in range(len(stations) - 1):
-        for i in range(n):
-            a, b = rings_top[s][i], rings_top[s][i + 1]
-            c, d = rings_top[s + 1][i + 1], rings_top[s + 1][i]
+# ---------------- Geometry Generators (Scenes 14-21) ----------------
+def _wing(mb, z0, z1, c0, c1, x0, x1, y0, y1, t0, t1, uv):
+    u0, v0, u1, v1 = uv
+    def af(s):
+        th = math.pi * s
+        xc = 0.5 * (1.0 - math.cos(th))
+        yt = 5.0 * (0.2969 * math.sqrt(max(0.0, xc)) - 0.1260 * xc - 0.3516 * xc**2 + 0.2843 * xc**3 - 0.1015 * xc**4)
+        return xc, yt
+    rings = []
+    segs = 20
+    for si, (z, c, xo, yo, thk) in enumerate([(z0, c0, x0, y0, t0), (z1, c1, x1, y1, t1)]):
+        ring = []
+        for k in range(segs + 1):
+            ang = 2 * math.pi * k / segs
+            s = abs(math.cos(ang * 0.5))
+            xc, yt = af(s)
+            yp = yt * thk * (1.0 if k <= segs // 2 else -0.65)
+            ring.append(mb.v((xo + (0.3 - xc) * c, yo + yp, z),
+                             (u0 + (u1 - u0) * si, v0 + (v1 - v0) * (k / segs))))
+        rings.append(ring)
+    for k in range(segs):
+        a, b = rings[0][k], rings[0][k + 1]
+        c, d = rings[1][k + 1], rings[1][k]
+        if z1 > z0:
             mb.quad(a, d, c, b)
-            a, b = rings_bot[s][i], rings_bot[s][i + 1]
-            c, d = rings_bot[s + 1][i + 1], rings_bot[s + 1][i]
+        else:
             mb.quad(a, b, c, d)
-    # tip cap
-    s = len(stations) - 1
-    for i in range(n):
-        mb.quad(rings_top[s][i], rings_top[s][i + 1], rings_bot[s][i + 1], rings_bot[s][i])
 
 
-# ---------------------------------------------------------------- assets
 def gen_glider():
     mb = MB()
-    # fuselage along +X (nose at +X)
-    secs = [(1.05, 0.012, 0.012, 0.0), (0.92, 0.07, 0.065, 0.0), (0.70, 0.105, 0.095, 0.0),
-            (0.40, 0.125, 0.11, 0.0), (0.05, 0.125, 0.11, 0.0), (-0.35, 0.10, 0.09, 0.01),
-            (-0.75, 0.065, 0.06, 0.02), (-1.15, 0.04, 0.04, 0.03), (-1.32, 0.02, 0.02, 0.035)]
-    mb.loft(secs, segs=28, uv=(0.0, 0.0, 1.0, 1.0), axis="x")
-    # canopy bubble
-    mb.sphere(0.42, 0.10, 0.0, 0.13, 20, 10, uv=(0.6, 0.40, 0.84, 0.60), squash=(1.9, 0.75, 0.8))
-    # main wings (span along Z), root chord along -X
-    wing(mb, (-0.04 + 0.30, 0.05, 0.08), (0, 0, 1), (-1, 0, 0), 1.55, 0.52, 0.30, 0.10, (0.0, 0.55, 1.0, 0.95), sweep=0.05)
-    wing(mb, (-0.04 + 0.30, 0.05, -0.08), (0, 0, -1), (-1, 0, 0), 1.55, 0.52, 0.30, 0.10, (0.0, 0.55, 1.0, 0.95), sweep=0.05)
-    # horizontal tail
-    wing(mb, (-1.02, 0.08, 0.03), (0, 0, 1), (-1, 0, 0), 0.56, 0.28, 0.20, 0.08, (0.0, 0.0, 1.0, 0.16))
-    wing(mb, (-1.02, 0.08, -0.03), (0, 0, -1), (-1, 0, 0), 0.56, 0.28, 0.20, 0.08, (0.0, 0.0, 1.0, 0.16))
-    # vertical tail (span up)
-    wing(mb, (-1.02, 0.08, 0.0), (0, 1, 0), (-1, 0, 0), 0.46, 0.32, 0.20, 0.08, (0.0, 0.0, 1.0, 0.16), sweep=0.12)
-    mb.export("glider_aircraft.glb", "GliderAircraft", tex_glider())
+    secs = [
+        (-1.40, 0.04, 0.05, 0.01), (-0.95, 0.07, 0.09, 0.01), (-0.30, 0.12, 0.14, 0.0),
+        (0.25, 0.16, 0.18, 0.0), (0.75, 0.15, 0.16, -0.01), (1.15, 0.09, 0.10, -0.02),
+        (1.38, 0.02, 0.02, -0.025),
+    ]
+    mb.loft(secs, segs=24, uv=(0.0, 0.30, 1.0, 1.0), axis="x")
+    csec = [(0.05, 0.08, 0.05, 0.14), (0.32, 0.13, 0.11, 0.17), (0.62, 0.11, 0.09, 0.15), (0.85, 0.04, 0.03, 0.10)]
+    mb.loft(csec, segs=20, uv=(0.0, 0.0, 0.28, 0.26), axis="x")
+    _wing(mb, 0.10, 2.05, 0.56, 0.26, 0.15, -0.05, 0.06, 0.16, 0.08, 0.04, (0.0, 0.35, 1.0, 0.85))
+    _wing(mb, -0.10, -2.05, 0.56, 0.26, 0.15, -0.05, 0.06, 0.16, 0.08, 0.04, (0.0, 0.35, 1.0, 0.85))
+    _wing(mb, 0.02, 0.58, 0.24, 0.14, -1.25, -1.32, 0.08, 0.08, 0.03, 0.02, (0.86, 0.35, 0.99, 0.85))
+    _wing(mb, -0.02, -0.58, 0.24, 0.14, -1.25, -1.32, 0.08, 0.08, 0.03, 0.02, (0.86, 0.35, 0.99, 0.85))
+    # Vertical fin
+    mb.tapered_box(-1.38, -1.04, 0.05, 0.52, 0.025, 0.025, 0.015, 0.015,
+                   x_top0=-1.44, x_top1=-1.24, uv_side=(0.86, 0.35, 0.99, 0.85))
+    mb.export("glider_aircraft.glb", "GliderAircraft", tex_glider_512())
 
 
 def gen_valley():
     mb = MB()
-    N = 40
-    size = 90.0
-    def h(x, z):
-        return 1.6 * math.sin(x * 0.07) * math.cos(z * 0.06) + 0.9 * math.sin(x * 0.15 + z * 0.1) - 0.0
-    def fn(u, v):
-        x = (u - 0.5) * size
-        z = (v - 0.5) * size
-        # flatten runway corridor |z| < 5
-        hh = h(x, z)
-        k = min(1.0, max(0.0, (abs(z) - 5.0) / 6.0))
-        return (x, hh * k * k * (3 - 2 * k) - 0.02, z)
-    mb.surface(fn, N, N, flip=False)
-    mb.export("valley_terrain.glb", "ValleyTerrain", tex_valley())
+    def h(u, v):
+        x = (u - 0.5) * 48.0
+        z = (v - 0.5) * 40.0
+        runway_mask = min(1.0, max(0.0, (u - 0.26) / 0.12))
+        y = runway_mask * (0.75 * math.sin(x * 0.14) * math.cos(z * 0.13) + 0.35 * math.sin(x * 0.30 + z * 0.22))
+        return (x, max(0.0, y), z)
+    mb.surface(h, 40, 36)
+    mb.export("valley_terrain.glb", "ValleyTerrain", tex_valley_512())
 
 
 def gen_boulder():
     mb = MB()
-    rnd = random.Random(5)
-    bumps = [(rnd.uniform(0, 6.28), rnd.uniform(-1, 1), rnd.uniform(0.05, 0.12)) for _ in range(7)]
-    def fn(u, v):
-        th = v * math.pi
-        ph = u * 2 * math.pi
-        nx, ny, nz = math.sin(th) * math.cos(ph), math.cos(th), math.sin(th) * math.sin(ph)
-        r = 0.40
-        for (a, b, amp) in bumps:
-            r += amp * math.sin(3.0 * ph + a) * math.cos(2.0 * th + b) * 0.5
-        r *= 1.0
-        return (r * nx * 1.05, r * ny * 0.92, r * nz)
-    mb.surface(fn, 28, 18, flip=True)
-    mb.export("meadow_boulder.glb", "MeadowBoulder", tex_boulder())
+    def d(nx, ny, nz):
+        return 1.0 + 0.08 * math.sin(nx * 3.1 + ny * 2.4) + 0.06 * math.cos(nz * 3.6 - nx * 2.1) + 0.04 * math.sin((nx + ny + nz) * 5.2)
+    mb.sphere(0, 0, 0, 0.40, segs=32, rings=22, deform=d)
+    mb.export("meadow_boulder.glb", "MeadowBoulder", tex_boulder_512())
 
 
 def gen_meadow_ground():
     mb = MB()
     s = 3.7
     mb.surface(lambda u, v: ((u - 0.5) * 2 * s, 0.0, (v - 0.5) * 2 * s), 8, 8)
-    mb.export("meadow_ground.glb", "MeadowGround", tex_meadow())
+    mb.export("meadow_ground.glb", "MeadowGround", tex_meadow_512())
 
 
 def gen_grass_blade():
     mb = MB()
-    # unit blade: base y=0, tip y=1, width 0.12 tapering; slight curve; v: 1 root -> 0 tip
     segs = 5
     L, R = [], []
     for i in range(segs + 1):
         t = i / segs
-        w = 0.06 * (1.0 - 0.85 * t)
+        w = 0.072 * (1.0 - 0.82 * t)
         bend = 0.12 * t * t
         L.append(mb.v((-w, t, bend), (0.0, 1.0 - t)))
         R.append(mb.v((w, t, bend), (1.0, 1.0 - t)))
     for i in range(segs):
         mb.quad(L[i], R[i], R[i + 1], L[i + 1])
-    mb.export("grass_blade.glb", "GrassBlade", tex_blade(), double_sided=True)
+    mb.export("grass_blade.glb", "GrassBlade", tex_blade_512(), double_sided=True)
 
 
 def gen_chassis():
+    """Watertight, outward-CCW rugged off-road SUV (x:+forward, y:+up, z:left/right)."""
     mb = MB()
-    # body: lower hull x in [-1.95, 1.95], y [-0.28, 0.28] relative to chassis center; use loft along x with rounded ends
-    secs = [(-1.95, 0.70, 0.20, 0.0), (-1.80, 0.84, 0.27, 0.0), (-1.2, 0.86, 0.28, 0.0), (0.9, 0.86, 0.28, 0.0),
-            (1.55, 0.84, 0.26, -0.01), (1.85, 0.76, 0.22, -0.03), (1.95, 0.60, 0.16, -0.05)]
-    mb.loft(secs, segs=24, uv=(0.0, 0.40, 1.0, 1.0), axis="x")
-    # cabin greenhouse
-    cab = [(-1.15, 0.60, 0.20, 0.46), (-1.0, 0.70, 0.25, 0.46), (0.55, 0.70, 0.25, 0.46), (0.80, 0.58, 0.20, 0.42)]
-    mb.loft(cab, segs=20, uv=(0.1, 0.0, 0.9, 0.46), axis="x")
-    # hood
-    mb.box(1.25, 0.27, 0.0, 0.55, 0.03, 0.62, uv=(0.6, 0.45, 0.95, 0.6))
-    # roof rack rails
-    mb.box(-0.25, 0.74, 0.55, 0.75, 0.025, 0.03, uv=(0.0, 0.0, 0.3, 0.1))
-    mb.box(-0.25, 0.74, -0.55, 0.75, 0.025, 0.03, uv=(0.0, 0.0, 0.3, 0.1))
-    # bumpers
-    mb.box(1.98, -0.12, 0.0, 0.06, 0.09, 0.80, uv=(0.0, 0.80, 0.2, 0.98))
-    mb.box(-1.98, -0.12, 0.0, 0.06, 0.09, 0.80, uv=(0.0, 0.80, 0.2, 0.98))
-    mb.export("offroad_chassis.glb", "OffroadChassis", tex_chassis())
+    UV_PAINT  = (0.02, 0.02, 0.98, 0.33)
+    UV_CLAD   = (0.52, 0.37, 0.98, 0.63)
+    UV_GRILLE = (0.02, 0.37, 0.48, 0.63)
+    UV_GLASS  = (0.04, 0.67, 0.46, 0.96)
+    UV_HEAD   = (0.52, 0.67, 0.73, 0.96)
+    UV_TAIL   = (0.77, 0.67, 0.98, 0.96)
+
+    # 1. Lower dark chassis skirt / rocker panel (sits cleanly between front & rear wheel arches)
+    mb.tapered_box(-1.82, 1.84, -0.24, -0.04, 0.78, 0.78, 0.82, 0.82, uv_side=UV_CLAD)
+    # 2. Main painted body tub (beltline)
+    mb.tapered_box(-1.84, 1.86, -0.04, 0.28, 0.84, 0.84, 0.82, 0.80,
+                   x_top0=-1.80, x_top1=1.80, uv_side=UV_PAINT, uv_front=UV_GRILLE, uv_back=UV_PAINT)
+    # 3. Sculpted hood bulge (+X front)
+    mb.tapered_box(0.68, 1.78, 0.26, 0.33, 0.68, 0.64, 0.60, 0.54,
+                   x_top0=0.72, x_top1=1.70, uv_side=UV_PAINT)
+    # 4. Cabin greenhouse (painted pillars/roof + sloped front windshield)
+    mb.tapered_box(-1.56, 0.72, 0.27, 0.78, 0.76, 0.76, 0.66, 0.66,
+                   x_top0=-1.46, x_top1=0.38, uv_side=UV_PAINT, uv_front=UV_GLASS, uv_back=UV_GLASS)
+    # 5. Recessed/flush dark tinted side windows (left & right)
+    for sz in (-1.0, 1.0):
+        # Front side window
+        mb.box(0.05, 0.53, sz * 0.73, 0.34, 0.16, 0.02, uv=UV_GLASS)
+        # Rear side window
+        mb.box(-0.78, 0.53, sz * 0.73, 0.40, 0.16, 0.02, uv=UV_GLASS)
+        # Rear quarter window
+        mb.box(-1.34, 0.53, sz * 0.73, 0.14, 0.15, 0.02, uv=UV_GLASS)
+    # 6. Roof rack rails + crossbars
+    for sz in (-0.54, 0.54):
+        mb.box(-0.54, 0.82, sz, 0.82, 0.025, 0.03, uv=UV_CLAD)
+    for rx in (-1.15, -0.55, 0.05):
+        mb.box(rx, 0.82, 0.0, 0.03, 0.02, 0.54, uv=UV_CLAD)
+    # 7. Front & rear heavy-duty steel bumpers
+    mb.tapered_box(1.84, 2.00, -0.22, -0.02, 0.84, 0.78, 0.84, 0.78, uv_side=UV_CLAD)
+    mb.tapered_box(-2.00, -1.84, -0.22, -0.02, 0.78, 0.84, 0.78, 0.84, uv_side=UV_CLAD)
+    # 8. Front LED headlights & Rear LED taillights
+    for sz in (-0.60, 0.60):
+        mb.box(1.86, 0.14, sz, 0.03, 0.075, 0.13, uv=UV_HEAD)
+        mb.box(-1.85, 0.14, sz, 0.03, 0.08, 0.12, uv=UV_TAIL)
+    # 9. Four chunky dark wheel-arch fender flares
+    for wx in (-1.30, 1.30):
+        for sz in (-0.84, 0.84):
+            mb.box(wx, 0.05, sz, 0.42, 0.06, 0.06, uv=UV_CLAD)
+    # 10. Rear tailgate-mounted spare wheel pod
+    mb.box(-1.94, 0.18, 0.0, 0.11, 0.28, 0.28, uv=UV_CLAD)
+    mb.export("offroad_chassis.glb", "OffroadChassis", tex_chassis_512())
 
 
 def gen_wheel():
+    """Watertight, thick, outward-CCW 3D off-road tire + 5-spoke alloy rim (axle along Z)."""
     mb = MB()
     R = 0.34
     hw = 0.14
     seg = 36
-    # tyre as lathe around Z axis: profile (radius, z)
-    prof = [(0.20, -hw), (0.30, -hw * 1.02), (R, -hw * 0.8), (R, hw * 0.8), (0.30, hw * 1.02), (0.20, hw)]
+    # Closed outer profile around Z axis: (radius, z) walking from -Z inner rim -> -Z sidewall -> tread -> +Z sidewall -> +Z inner rim
+    prof = [
+        (0.20, -hw * 0.78),
+        (0.22, -hw),
+        (0.305, -hw),
+        (R, -hw * 0.82),
+        (R,  hw * 0.82),
+        (0.305,  hw),
+        (0.22,  hw),
+        (0.20,  hw * 0.78),
+    ]
     rings = []
     for pi, (r, z) in enumerate(prof):
         ring = []
+        v_coord = pi / (len(prof) - 1)
         for s in range(seg + 1):
-            a = 2 * math.pi * s / seg
-            ring.append(mb.v((r * math.cos(a), r * math.sin(a), z), (0.5 * s / seg, pi / (len(prof) - 1))))
+            a = 2.0 * math.pi * s / seg
+            # u in [0, 0.5] maps to rubber tread texture
+            ring.append(mb.v((r * math.cos(a), r * math.sin(a), z), (0.02 + 0.42 * s / seg, v_coord)))
         rings.append(ring)
+    # Emit quads with VERIFIED outward normal!
     for pi in range(len(prof) - 1):
+        r0, z0 = prof[pi]; r1, z1 = prof[pi + 1]
+        # Outward radial/axial hint from profile tangent (dr, dz) -> outward normal is (dz, -dr) in (r, z) plane
+        dr, dz = r1 - r0, z1 - z0
+        nr_hint, nz_hint = dz, -dr
         for s in range(seg):
-            a, b = rings[pi][s], rings[pi][s + 1]
-            c, d = rings[pi + 1][s + 1], rings[pi + 1][s]
-            mb.idx.extend([a, d, c, a, c, b])
-    # hub discs on both sides (planar mapped to hub texture)
-    for z, sgn in ((hw * 0.85, 1), (-hw * 0.85, -1)):
-        ci = mb.v((0, 0, z), (0.75, 0.5), (0, 0, sgn))
+            a_mid = 2.0 * math.pi * (s + 0.5) / seg
+            ref = (nr_hint * math.cos(a_mid), nr_hint * math.sin(a_mid), nz_hint)
+            i0, i1 = rings[pi][s], rings[pi][s + 1]
+            i2, i3 = rings[pi + 1][s + 1], rings[pi + 1][s]
+            p0, p1, p2 = mb.p[i0], mb.p[i1], mb.p[i2]
+            e1 = (p1[0]-p0[0], p1[1]-p0[1], p1[2]-p0[2])
+            e2 = (p2[0]-p0[0], p2[1]-p0[1], p2[2]-p0[2])
+            nx = e1[1]*e2[2] - e1[2]*e2[1]
+            ny = e1[2]*e2[0] - e1[0]*e2[2]
+            nz = e1[0]*e2[1] - e1[1]*e2[0]
+            if nx*ref[0] + ny*ref[1] + nz*ref[2] >= 0.0:
+                mb.quad(i0, i1, i2, i3)
+            else:
+                mb.quad(i0, i3, i2, i1)
+
+    # Recessed metallic alloy hub discs on BOTH sides (u in [0.5, 1.0])
+    for z, sgn in ((hw * 0.78, 1.0), (-hw * 0.78, -1.0)):
+        ci = mb.v((0.0, 0.0, z), (0.75, 0.50), (0.0, 0.0, sgn))
         ids = []
         for s in range(seg + 1):
-            a = 2 * math.pi * s / seg
-            ids.append(mb.v((0.205 * math.cos(a), 0.205 * math.sin(a), z), (0.75 + 0.24 * math.cos(a), 0.5 + 0.48 * math.sin(a)), (0, 0, sgn)))
+            a = 2.0 * math.pi * s / seg
+            ids.append(mb.v((0.205 * math.cos(a), 0.205 * math.sin(a), z),
+                            (0.75 + 0.23 * math.cos(a), 0.50 + 0.46 * math.sin(a)),
+                            (0.0, 0.0, sgn)))
         for s in range(seg):
             if sgn > 0:
                 mb.tri(ci, ids[s], ids[s + 1])
             else:
                 mb.tri(ci, ids[s + 1], ids[s])
-    normals = recompute_normals(mb.p, mb.idx)
-    # split texture: not possible with single image -> composite hub into wheel texture corners? Use separate approach:
-    # remap hub uv into a second texture is impossible; instead bake hub into wheel texture is complex.
-    comp = Image.new("RGBA", (256, 256))
-    comp.paste(tex_wheel().resize((128, 256)), (0, 0))
-    comp.paste(tex_hub().resize((128, 256)), (128, 0))
-    mb.export("offroad_wheel.glb", "OffroadWheel", comp)
+    mb.export("offroad_wheel.glb", "OffroadWheel", tex_wheel_512())
 
 
 def gen_road():
     mb = MB()
     mb.surface(lambda u, v: (u, 0.0, (v - 0.5) * 6.0), 4, 4)
-    mb.export("road_speedbump.glb", "RoadSpeedBump", tex_road(), double_sided=True)
+    mb.export("road_speedbump.glb", "RoadSpeedBump", tex_road_512(), double_sided=True)
     mb = MB()
     mb.surface(lambda u, v: (u, 0.0, (v - 0.5) * 6.0), 1, 1)
-    mb.export("speedbump_stripes.glb", "SpeedBumpStripes", tex_bump(), double_sided=True)
+    mb.export("speedbump_stripes.glb", "SpeedBumpStripes", tex_bump_512(), double_sided=True)
 
 
 def gen_fracture_assets():
     mb = MB()
     mb.box(0, 0, 0, 0.5, 0.5, 0.5)
-    mb.export("fracture_outer_stone.glb", "FractureOuterStone", tex_granite())
+    mb.export("fracture_outer_stone.glb", "FractureOuterStone", tex_granite_512())
     mb = MB()
     mb.box(0, 0, 0, 0.5, 0.5, 0.5)
-    mb.export("fracture_inner_cut.glb", "FractureInnerCut", tex_crystal_cut())
+    mb.export("fracture_inner_cut.glb", "FractureInnerCut", tex_crystal_cut_512())
     mb = MB()
     mb.sphere(0, 0, 0, 1.0, 32, 20)
-    # rivet studs around equator
     for k in range(10):
         a = k * 2 * math.pi / 10
-        mb.sphere(1.0 * math.cos(a), 0.0, 1.0 * math.sin(a), 0.07, 8, 6, uv=(0.0, 0.0, 0.2, 0.1))
-    mb.export("steel_impactor.glb", "SteelImpactor", tex_steel())
+        mb.sphere(1.0 * math.cos(a), 0.0, 1.0 * math.sin(a), 0.065, 8, 6, uv=(0.0, 0.0, 0.2, 0.1))
+    mb.export("steel_impactor.glb", "SteelImpactor", tex_steel_512())
     mb = MB()
     mb.box(0, -0.15, 0, 7.0, 0.15, 5.0, uv=(0, 0, 6, 4))
-    mb.export("fracture_ground.glb", "FractureGround", tex_slab())
+    mb.export("fracture_ground.glb", "FractureGround", tex_slab_512())
 
 
 def gen_showreel_assets():
+    # Museum-grade dark veined marble pedestal with satin brass rim & planar top-cap marble UVs
     mb = MB()
-    mb.cylinder_y(0, 0, -1.42, -1.22, 1.25, 1.18, 48, uv=(0, 0.16, 1, 1))
-    mb.cylinder_y(0, 0, -1.22, -1.16, 1.30, 1.30, 48, uv=(0, 0.0, 1, 0.15))
-    mb.export("exhibit_pedestal.glb", "ExhibitPedestal", tex_pedestal())
+    mb.cylinder_y(0, 0, -1.42, -1.22, 1.24, 1.18, 48, uv=(0.0, 0.18, 1.0, 1.0), top_uv=(0.50, 0.58, 0.38))
+    mb.cylinder_y(0, 0, -1.22, -1.16, 1.28, 1.28, 48, uv=(0.0, 0.0, 1.0, 0.14), top_uv=(0.50, 0.58, 0.38))
+    mb.export("exhibit_pedestal.glb", "ExhibitPedestal", tex_pedestal_512())
+
     mb = MB()
     mb.sphere(0, 0, 0, 1.0)
-    mb.export("viscous_wax.glb", "ViscousWax", tex_wax())
+    mb.export("viscous_wax.glb", "ViscousWax", tex_wax_512())
 
-    # wave tank: floor + back wall + side walls + front low lip, outer shell
+    # Ceramic mosaic tiled wave tank
     mb = MB()
     t = 0.08
-    mb.box(1.5, -t * 0.5, 0.75, 1.5 + t, t * 0.5, 0.75 + t, uv=(0, 0, 4, 2))
-    mb.box(1.5, 0.9, -t * 0.5, 1.5 + t, 0.9, t * 0.5, uv=(0, 0, 4, 2))
-    mb.box(-t * 0.5, 0.9, 0.75, t * 0.5, 0.9, 0.75, uv=(0, 0, 2, 2))
-    mb.box(3.0 + t * 0.5, 0.9, 0.75, t * 0.5, 0.9, 0.75, uv=(0, 0, 2, 2))
-    mb.box(1.5, 0.12, 1.5 + t * 0.5, 1.5 + t, 0.12, t * 0.5, uv=(0, 0, 4, 0.3))
-    mb.export("wave_tank.glb", "WaveTank", tex_pool_tile())
+    mb.box(1.5, -t * 0.5, 0.75, 1.5 + t, t * 0.5, 0.75 + t, uv=(0, 0, 3, 1.5))
+    mb.box(1.5, 0.9, -t * 0.5, 1.5 + t, 0.9, t * 0.5, uv=(0, 0, 3, 1.8))
+    mb.box(-t * 0.5, 0.9, 0.75, t * 0.5, 0.9, 0.75, uv=(0, 0, 1.5, 1.8))
+    mb.box(3.0 + t * 0.5, 0.9, 0.75, t * 0.5, 0.9, 0.75, uv=(0, 0, 1.5, 1.8))
+    mb.box(1.5, 0.12, 1.5 + t * 0.5, 1.5 + t, 0.12, t * 0.5, uv=(0, 0, 3, 0.25))
+    mb.export("wave_tank.glb", "WaveTank", tex_pool_tile_512())
 
     mb = MB()
     mb.box(0, 0, 0, 0.5, 0.5, 0.5)
-    mb.export("cliff_terrace.glb", "CliffTerrace", tex_wet_rock())
+    mb.export("cliff_terrace.glb", "CliffTerrace", tex_wet_rock_512())
 
-    # lab dish: base slab + outer walls (for 3D view of the 2D well extruded along z)
+    # Sleek anodized lab stage + graduated glass scale backplate
     mb = MB()
-    # frosted-glass lab base slab with graduated front edge + rear scale plate
-    mb.box(0.0, -0.10, 0.0, 1.05, 0.10, 0.55, uv=(0.0, 0.55, 1.0, 1.0))
-    mb.box(0.0, 0.36, -0.66, 1.05, 0.36, 0.035, uv=(0.0, 0.55, 1.0, 1.0))
-    # brushed steel feet
-    for sx in (-0.9, 0.9):
-        mb.box(sx, -0.23, 0.0, 0.08, 0.03, 0.45, uv=(0.0, 0.0, 0.2, 0.1))
-    mb.export("lab_dish.glb", "LabDish", tex_lab_glass())
+    mb.box(0.0, -0.105, 0.0, 1.05, 0.09, 0.56, uv=(0.02, 0.54, 0.48, 0.98))   # dark anodized aluminum base
+    mb.box(0.0, 0.36, -0.58, 0.92, 0.36, 0.03, uv=(0.52, 0.52, 0.98, 0.98))  # graduated back scale plate
+    for sx in (-0.88, 0.88):
+        mb.box(sx, -0.21, 0.0, 0.09, 0.03, 0.44, uv=(0.02, 0.54, 0.48, 0.98))
+    mb.export("lab_dish.glb", "LabDish", tex_lab_glass_512())
 
 
 if __name__ == "__main__" and os.environ.get("MPHYS_NEW_ASSETS", "1") == "1":

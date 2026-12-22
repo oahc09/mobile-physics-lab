@@ -109,6 +109,19 @@ struct Line3DItem {
     ColorRGBA color{};
 };
 
+struct Sphere3DItem {
+    Float3 center{};
+    float radius = 0.05f;
+    ColorRGBA fill{255, 255, 255, 255};
+    float shininess = 72.0f;
+    float specStrength = 0.85f;
+};
+
+enum class SkyStyle {
+    Studio = 0,
+    Outdoor = 1,
+};
+
 // ---------------- Textured 3D Mesh Primitives (glTF / Procedural) ----------------
 
 struct TextureRGBA {
@@ -161,6 +174,8 @@ struct ViewportPanel {
     Camera3D cam3D{};
     bool drawGroundGrid3D = true;
     float groundY = 0.0f;
+    SkyStyle skyStyle = SkyStyle::Studio;
+    bool enableAerialFog = false;
 
     // Primitives
     std::vector<Box2DItem> boxes2D;
@@ -173,6 +188,7 @@ struct ViewportPanel {
     std::vector<Triangle3DItem> triangles3D;
     std::vector<Capsule3DItem> capsules3D;
     std::vector<Line3DItem> lines3D;
+    std::vector<Sphere3DItem> spheres3D;
     std::vector<TexturedMeshDraw> texturedMeshes;
 
     std::vector<HudLine> hudLines;
