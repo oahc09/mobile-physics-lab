@@ -18,6 +18,10 @@
 #include "mphys/flip3d.hpp"
 #include "mphys/droplet_sph.hpp"
 #include "mphys/waterfall.hpp"
+#include "mphys/aerodynamics.hpp"
+#include "mphys/grass_field.hpp"
+#include "mphys/vehicle_suspension.hpp"
+#include "mphys/fracture.hpp"
 #include "mphys_ext/gltf/gltf_loader.hpp"
 #include "mphys_ext/gltf/mesh_binding.hpp"
 
@@ -238,7 +242,21 @@ struct SceneRunner::State {
     // Scene 17 (Shot 4: 96-Well Microplate Droplet SPH + Akinci Meniscus)
     std::unique_ptr<mphys::DropletSph2D> s17Droplet;
 
-    // Scene 18: External --gltf model preview
+
+    // Scene 18 (Gap 1: 3D Glider Aerodynamics)
+    std::unique_ptr<mphys::GliderAeroSim> s18Glider;
+
+    // Scene 19 (Gap 2: 2D Force-Field Grass Bending)
+    std::unique_ptr<mphys::GrassFieldSim> s19Grass;
+    double s19BallAngle = 0.0;
+
+    // Scene 20 (Gap 3: 480Hz Vehicle Suspension + Anti-Roll Bar)
+    std::unique_ptr<mphys::VehicleSuspensionSim> s20Vehicle;
+
+    // Scene 21 (Gap 4: Multi-Level Nested Rigid Fracture + Dual Materials)
+    std::unique_ptr<mphys::NestedFractureWorld> s21Fracture;
+
+    // Scene 22: External --gltf model preview
     mphys_asset::AssetModel extModel;
     mphys::AABB3D extBounds{};
     bool extLoaded = false;
@@ -302,6 +320,26 @@ struct SceneRunner::State {
 
         float dropSurfTension = 2.6f;
         float dropAdhesion = 5.0f;
+
+        // Gap-closure Scenes 18..21
+        float aeroTrimDeg = 0.8f;
+        float aeroWindX = -1.5f;
+        float aeroThermal = 4.2f;
+
+        float grassStiff = 26.0f;
+        float grassDamp = 5.2f;
+        float grassWind = 3.8f;
+        float grassRadius = 0.95f;
+
+        bool  vehUse480Hz = true;
+        bool  vehAntiRoll = true;
+        float vehStiffK = 48.0f; // kN/m
+        float vehSpeed = 8.0f;
+
+        float fracRootTh = 18.0f;
+        float fracSubTh = 30.0f;
+        float fracShotSpeed = 28.0f;
+        bool  fracShowProxy = false;
     } params;
 };
 
@@ -318,7 +356,7 @@ bool SceneRunner::loadExternalGltf(const std::string& gltfPath) {
     }
     state_->extBounds = mphys_asset::computeLocalAABB(state_->extModel.meshes[0].positions);
     state_->extLoaded = true;
-    sceneId_ = 18;
+    sceneId_ = 22;
     frame_ = 0;
     camYawOffset_ = 0.0f;
     camPitchOffset_ = 0.0f;
@@ -326,7 +364,7 @@ bool SceneRunner::loadExternalGltf(const std::string& gltfPath) {
 }
 
 void SceneRunner::selectScene(int sceneId) {
-    sceneId_ = std::max(1, std::min(17, sceneId));
+    sceneId_ = std::max(1, std::min(21, sceneId));
     camYawOffset_ = 0.0f;
     camPitchOffset_ = 0.0f;
     reset();
@@ -337,8 +375,8 @@ void SceneRunner::applyUiCommand(const UiCommand& cmd) {
     auto& p = state_->params;
     switch (cmd.kind) {
         case UiCommandKind::SelectScene:
-            if (cmd.intVal >= 1 && cmd.intVal <= 17) selectScene(cmd.intVal);
-            else if (cmd.intVal == 18 && state_->extLoaded) { sceneId_ = 18; frame_ = 0; }
+            if (cmd.intVal >= 1 && cmd.intVal <= 21) selectScene(cmd.intVal);
+            else if (cmd.intVal == 22 && state_->extLoaded) { sceneId_ = 22; frame_ = 0; }
             return;
         case UiCommandKind::TogglePause:
             togglePause();
@@ -396,6 +434,18 @@ void SceneRunner::applyUiCommand(const UiCommand& cmd) {
             else if (cmd.id == "wf.dissip")      { p.wfFogDissip = cmd.floatVal; if (state_->s16Waterfall) state_->s16Waterfall->setFogDissipation(p.wfFogDissip); }
             else if (cmd.id == "drop.tension")   { p.dropSurfTension = cmd.floatVal; if (state_->s17Droplet) state_->s17Droplet->setSurfaceTension(p.dropSurfTension); }
             else if (cmd.id == "drop.adhesion")  { p.dropAdhesion = cmd.floatVal; if (state_->s17Droplet) state_->s17Droplet->setAdhesionStrength(p.dropAdhesion); }
+            else if (cmd.id == "aero.trim")      { p.aeroTrimDeg = cmd.floatVal; if (state_->s18Glider) state_->s18Glider->setPitchTrimDeg(p.aeroTrimDeg); }
+            else if (cmd.id == "aero.wind")      { p.aeroWindX = cmd.floatVal; if (state_->s18Glider) state_->s18Glider->setWindVel({p.aeroWindX, 0.0, 0.0}); }
+            else if (cmd.id == "aero.thermal")   { p.aeroThermal = cmd.floatVal; if (state_->s18Glider) state_->s18Glider->setThermalStrength(p.aeroThermal); }
+            else if (cmd.id == "grass.stiff")    { p.grassStiff = cmd.floatVal; if (state_->s19Grass) state_->s19Grass->setStiffness(p.grassStiff); }
+            else if (cmd.id == "grass.damp")     { p.grassDamp = cmd.floatVal; if (state_->s19Grass) state_->s19Grass->setDamping(p.grassDamp); }
+            else if (cmd.id == "grass.wind")     { p.grassWind = cmd.floatVal; if (state_->s19Grass) state_->s19Grass->setWindStrength(p.grassWind); }
+            else if (cmd.id == "grass.radius")   { p.grassRadius = cmd.floatVal; }
+            else if (cmd.id == "veh.stiff")      { p.vehStiffK = cmd.floatVal; if (state_->s20Vehicle) state_->s20Vehicle->setSpringStiffness(p.vehStiffK * 1000.0); }
+            else if (cmd.id == "veh.speed")      { p.vehSpeed = cmd.floatVal; if (state_->s20Vehicle) state_->s20Vehicle->setTargetSpeed(p.vehSpeed); }
+            else if (cmd.id == "frac.rootTh")    { p.fracRootTh = cmd.floatVal; if (state_->s21Fracture) state_->s21Fracture->setBreakThresholds(p.fracRootTh, p.fracSubTh); }
+            else if (cmd.id == "frac.subTh")     { p.fracSubTh = cmd.floatVal; if (state_->s21Fracture) state_->s21Fracture->setBreakThresholds(p.fracRootTh, p.fracSubTh); }
+            else if (cmd.id == "frac.speed")     { p.fracShotSpeed = cmd.floatVal; }
             else if (cmd.id == "water.ripple")   { p.rippleScale = cmd.floatVal; }
             return;
         case UiCommandKind::SetInt:
@@ -413,6 +463,9 @@ void SceneRunner::applyUiCommand(const UiCommand& cmd) {
             else if (cmd.id == "cloth.selfColl") { p.clothEnableSelfColl = cmd.boolVal; if (sceneId_ == 10) reset(); }
             else if (cmd.id == "mc.wire")        { p.mcShowWireframe = cmd.boolVal; }
             else if (cmd.id == "mc.solid")       { p.mcShowSolid = cmd.boolVal; }
+            else if (cmd.id == "veh.hz480")      { p.vehUse480Hz = cmd.boolVal; if (state_->s20Vehicle) state_->s20Vehicle->setSubsteps(p.vehUse480Hz ? 8 : 1); }
+            else if (cmd.id == "veh.arb")        { p.vehAntiRoll = cmd.boolVal; if (state_->s20Vehicle) state_->s20Vehicle->setEnableAntiRoll(p.vehAntiRoll); }
+            else if (cmd.id == "frac.proxy")     { p.fracShowProxy = cmd.boolVal; }
             return;
         case UiCommandKind::TriggerAction:
             if (cmd.id == "btn.clothGust" && sceneId_ == 10) {
@@ -440,6 +493,13 @@ void SceneRunner::applyUiCommand(const UiCommand& cmd) {
                 state_->s16Waterfall->reset();
             } else if (cmd.id == "btn.dropPipette" && sceneId_ == 17 && state_->s17Droplet) {
                 state_->s17Droplet->emitPipetteDroplet();
+            } else if (cmd.id == "btn.relaunchGlider" && sceneId_ == 18 && state_->s18Glider) {
+                state_->s18Glider->reset({0.0, 7.5, 0.0}, {13.0, 0.0, 0.0});
+            } else if (cmd.id == "btn.resetVehicle" && sceneId_ == 20 && state_->s20Vehicle) {
+                state_->s20Vehicle->reset({0.0, 1.05, 0.0}, {p.vehSpeed, 0.0, 0.0});
+            } else if (cmd.id == "btn.fireFracture" && sceneId_ == 21 && state_->s21Fracture) {
+                state_->s21Fracture->reset();
+                state_->s21Fracture->launchProjectile({-2.5, 1.25, 0.0}, {p.fracShotSpeed, 0.25, 0.0}, 0.28, 7.5);
             }
             return;
     }
@@ -772,6 +832,49 @@ void SceneRunner::reset() {
         state_->s17Droplet = std::make_unique<mphys::DropletSph2D>(dcfg);
         state_->s17Droplet->emitPipetteDroplet();
     }
+
+    // Scene 18: 3D Glider Aerodynamics
+    {
+        mphys::GliderAeroConfig acfg;
+        acfg.windVel = {state_->params.aeroWindX, 0.0, 0.0};
+        acfg.thermalCenter = {9.5, 0.0, 0.0};
+        acfg.thermalRadius = 5.5;
+        acfg.thermalStrength = state_->params.aeroThermal;
+        acfg.pitchTrimDeg = state_->params.aeroTrimDeg;
+        state_->s18Glider = std::make_unique<mphys::GliderAeroSim>(acfg);
+        state_->s18Glider->reset({0.0, 6.0, 0.0}, {12.5, 0.0, 0.0});
+    }
+
+    // Scene 19: 2D Force-Field Grass Bending
+    {
+        mphys::GrassFieldConfig gcfg;
+        gcfg.stiffness = state_->params.grassStiff;
+        gcfg.damping = state_->params.grassDamp;
+        gcfg.windStrength = state_->params.grassWind;
+        state_->s19Grass = std::make_unique<mphys::GrassFieldSim>(gcfg);
+        state_->s19BallAngle = 0.0;
+    }
+
+    // Scene 20: 480Hz Vehicle Suspension + Anti-Roll Bar
+    {
+        mphys::VehicleConfig vcfg;
+        vcfg.springStiffness = state_->params.vehStiffK * 1000.0;
+        vcfg.enableAntiRoll = state_->params.vehAntiRoll;
+        vcfg.substeps = state_->params.vehUse480Hz ? 8 : 1;
+        vcfg.targetSpeed = state_->params.vehSpeed;
+        vcfg.roadProfile = mphys::RoadProfile::SpeedBumps;
+        state_->s20Vehicle = std::make_unique<mphys::VehicleSuspensionSim>(vcfg);
+        state_->s20Vehicle->reset({0.0, 1.04, 0.0}, {state_->params.vehSpeed, 0.0, 0.0});
+    }
+
+    // Scene 21: Multi-Level Nested Rigid Fracture
+    {
+        mphys::NestedFractureConfig fcfg;
+        fcfg.rootBreakImpulse = state_->params.fracRootTh;
+        fcfg.subBreakImpulse = state_->params.fracSubTh;
+        state_->s21Fracture = std::make_unique<mphys::NestedFractureWorld>(fcfg);
+        state_->s21Fracture->launchProjectile({-2.5, 1.25, 0.0}, {state_->params.fracShotSpeed, 0.25, 0.0}, 0.28, 7.5);
+    }
 }
 
 void SceneRunner::step(double dt) {
@@ -939,6 +1042,20 @@ void SceneRunner::step(double dt) {
         state_->s16Waterfall->step(dt);
     } else if (sceneId_ == 17 && state_->s17Droplet) {
         state_->s17Droplet->step(dt, 4);
+    } else if (sceneId_ == 18 && state_->s18Glider) {
+        state_->s18Glider->step(dt);
+    } else if (sceneId_ == 19 && state_->s19Grass) {
+        state_->s19BallAngle += dt * 1.15;
+        const double R = 1.95;
+        const double cx = R * std::cos(state_->s19BallAngle);
+        const double cz = R * std::sin(state_->s19BallAngle);
+        const double vx = -R * 1.15 * std::sin(state_->s19BallAngle);
+        const double vz =  R * 1.15 * std::cos(state_->s19BallAngle);
+        state_->s19Grass->step(dt, {{cx, cz, vx, vz, state_->params.grassRadius, 72.0}});
+    } else if (sceneId_ == 20 && state_->s20Vehicle) {
+        state_->s20Vehicle->step(dt);
+    } else if (sceneId_ == 21 && state_->s21Fracture) {
+        state_->s21Fracture->step(dt);
     }
 }
 
@@ -2356,7 +2473,336 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
                                " | ADHESION=" + fmt(state_->params.dropAdhesion, 2), kColBodyLine, 1});
         snap.panels.push_back(std::move(vp));
 
-    } else if (sceneId_ == 18 && state_->extLoaded) {
+    } else if (sceneId_ == 18 && state_->s18Glider) {
+        snap.headerTitle = "SCENE 18 [GAP 1]: 3D AERODYNAMICS GLIDER + THERMAL UPDRAFT  FRAME " + std::to_string(frame_);
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "AoA-Coupled Multi-Panel Wing + Tailplane + Thermal Streamlines";
+        vp.is3D = true;
+        vp.groundY = 0.0f;
+        vp.drawGroundGrid3D = true;
+
+        const auto& gpos = state_->s18Glider->position();
+        const auto& grot = state_->s18Glider->orientation();
+        vp.cam3D.target = {static_cast<float>(gpos.x) - 1.5f, static_cast<float>(gpos.y) - 0.6f, static_cast<float>(gpos.z)};
+        vp.cam3D.yawRad = 0.68f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.24f + camPitchOffset_;
+        vp.cam3D.distance = 8.2f;
+        vp.cam3D.fovDeg = 44.0f;
+
+        decltype(Box3DItem::rot) rq{static_cast<float>(grot.w), static_cast<float>(grot.x), static_cast<float>(grot.y), static_cast<float>(grot.z)};
+        auto addPart = [&](mphys::Vec3 lp, Float3 he, ColorRGBA fill, ColorRGBA wire) {
+            mphys::Vec3 wp = gpos + grot.rotate(lp);
+            Box3DItem b;
+            b.center = {static_cast<float>(wp.x), static_cast<float>(wp.y), static_cast<float>(wp.z)};
+            b.halfExtents = he;
+            b.rot = rq;
+            b.fill = fill;
+            b.wire = wire;
+            vp.boxes3D.push_back(b);
+        };
+        // Fuselage, main wings, horizontal & vertical tail
+        addPart({ 0.05, 0.00, 0.00}, {0.95f, 0.09f, 0.11f}, {235, 240, 248, 255}, {70, 95, 130, 255});
+        addPart({-0.04, 0.05, 0.00}, {0.26f, 0.025f, 1.55f}, {245, 118, 66, 255}, {255, 200, 165, 255});
+        addPart({-1.15, 0.08, 0.00}, {0.14f, 0.02f, 0.56f}, {56, 189, 248, 255}, {180, 235, 255, 255});
+        addPart({-1.18, 0.24, 0.00}, {0.16f, 0.22f, 0.02f}, {56, 189, 248, 255}, {180, 235, 255, 255});
+
+        // Flight trajectory ribbon
+        const auto& tr = state_->s18Glider->trail();
+        for (size_t i = 1; i < tr.size(); ++i) {
+            vp.lines3D.push_back({
+                {static_cast<float>(tr[i-1].x), static_cast<float>(tr[i-1].y), static_cast<float>(tr[i-1].z)},
+                {static_cast<float>(tr[i].x),   static_cast<float>(tr[i].y),   static_cast<float>(tr[i].z)},
+                {250, 204, 21, 235}
+            });
+        }
+
+        // Rising thermal updraft streamlines around thermalCenter
+        const auto& tc = state_->s18Glider->config().thermalCenter;
+        for (int k = 0; k < 12; ++k) {
+            const float ang = static_cast<float>(k) * (6.28318f / 12.0f);
+            const float rad = (k % 2 == 0) ? 2.2f : 4.0f;
+            const float bx = static_cast<float>(tc.x) + rad * std::cos(ang);
+            const float bz = static_cast<float>(tc.z) + rad * std::sin(ang);
+            const float y0 = std::fmod(static_cast<float>(frame_) * 0.09f + static_cast<float>(k) * 0.7f, 6.0f);
+            vp.lines3D.push_back({{bx, y0, bz}, {bx, y0 + 2.6f, bz}, {74, 222, 128, 175}});
+        }
+
+        vp.badge = "GLIDER AERO 3D";
+        vp.badgeColor = kColGreen;
+        vp.hudLines.push_back({"MODEL     : 4-PANEL THIN-AIRFOIL + STALL + INDUCED DRAG", kColText, 1});
+        vp.hudLines.push_back({"LIFT/DRAG : L/D=" + fmt(state_->s18Glider->glideRatio(), 2) +
+                               " | ALT=" + fmt(gpos.y, 2) + "M | SPD=" + fmt(state_->s18Glider->velocity().len(), 1) + "M/S", kColGreen, 1});
+        vp.hudLines.push_back({"ATTITUDE  : PITCH=" + fmt(state_->s18Glider->pitchAngleRad() * 57.2958, 1) +
+                               " DEG | THERMAL=" + fmt(state_->params.aeroThermal, 1) + " M/S", kColBodyLine, 1});
+        snap.panels.push_back(std::move(vp));
+
+    } else if (sceneId_ == 19 && state_->s19Grass) {
+        snap.headerTitle = "SCENE 19 [GAP 2]: 2D FORCE-FIELD GRASS BENDING + WIND WAVE  FRAME " + std::to_string(frame_);
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "24x24 Angular Spring Field + Moving Collider Wake + Wind Gust";
+        vp.is3D = true;
+        vp.groundY = 0.0f;
+        vp.drawGroundGrid3D = false;
+        vp.cam3D.target = {0.0f, 0.25f, 0.0f};
+        vp.cam3D.yawRad = 0.65f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.56f + camPitchOffset_;
+        vp.cam3D.distance = 7.4f;
+        vp.cam3D.fovDeg = 42.0f;
+
+        // Soil ground quad
+        {
+            TexturedMeshDraw gnd;
+            const float s = 3.7f;
+            gnd.positions = {{-s, 0.0f, -s}, {s, 0.0f, -s}, {s, 0.0f, s}, {-s, 0.0f, s}};
+            gnd.normals   = {{0,1,0},{0,1,0},{0,1,0},{0,1,0}};
+            gnd.uvs       = {{0,0},{1,0},{1,1},{0,1}};
+            gnd.indices   = {0,2,1, 0,3,2};
+            gnd.textureId = -1;
+            gnd.tint      = {44, 58, 42, 255};
+            gnd.doubleSided = true;
+            vp.texturedMeshes.push_back(std::move(gnd));
+        }
+
+        // Dense 24x24 grass blades (each blade drawn as 2-segment curved stalk + highlight)
+        const int nx = state_->s19Grass->nx();
+        const int nz = state_->s19Grass->nz();
+        for (int iz = 0; iz < nz; ++iz) {
+            for (int ix = 0; ix < nx; ++ix) {
+                const auto base = state_->s19Grass->bladeBasePos(ix, iz);
+                const auto tip  = state_->s19Grass->bladeTipPos(ix, iz);
+                const float bend = static_cast<float>(state_->s19Grass->bladeBendMag(ix, iz));
+                const float t = std::clamp(bend / 1.15f, 0.0f, 1.0f);
+                // Emerald upright -> golden-lime when pushed down
+                const uint8_t cr = static_cast<uint8_t>(48.0f + 175.0f * t);
+                const uint8_t cg = static_cast<uint8_t>(185.0f + 55.0f * t);
+                const uint8_t cb = static_cast<uint8_t>(78.0f - 25.0f * t);
+                Float3 b0{static_cast<float>(base.x), 0.01f, static_cast<float>(base.z)};
+                Float3 bm{static_cast<float>(0.65 * base.x + 0.35 * tip.x),
+                          static_cast<float>(0.55 * tip.y + 0.05),
+                          static_cast<float>(0.65 * base.z + 0.35 * tip.z)};
+                Float3 b1{static_cast<float>(tip.x), static_cast<float>(tip.y), static_cast<float>(tip.z)};
+                vp.lines3D.push_back({b0, bm, {34, 130, 60, 255}});
+                vp.lines3D.push_back({bm, b1, {cr, cg, cb, 255}});
+            }
+        }
+
+        // Moving orange collider sphere/box carving the wake
+        const double R = 1.95;
+        const float cx = static_cast<float>(R * std::cos(state_->s19BallAngle));
+        const float cz = static_cast<float>(R * std::sin(state_->s19BallAngle));
+        Box3DItem ball;
+        ball.center = {cx, 0.42f, cz};
+        ball.halfExtents = {0.38f, 0.38f, 0.38f};
+        const mphys::Quat bq = mphys::Quat::fromAxisAngle({0.0, 1.0, 0.0}, -state_->s19BallAngle);
+        ball.rot = {static_cast<float>(bq.w), static_cast<float>(bq.x), static_cast<float>(bq.y), static_cast<float>(bq.z)};
+        ball.fill = {245, 118, 66, 255};
+        ball.wire = {255, 220, 185, 255};
+        vp.boxes3D.push_back(ball);
+
+        vp.badge = "GRASS FORCE FIELD";
+        vp.badgeColor = kColGreen;
+        vp.hudLines.push_back({"FIELD     : 24x24 (576 BLADES) 2D ANGULAR SPRING + WIND", kColText, 1});
+        vp.hudLines.push_back({"MAX BEND  : " + fmt(state_->s19Grass->maxBend() * 57.2958, 1) +
+                               " DEG | WAKE IN=" + fmt(state_->s19Grass->meanBendInDisk(cx, cz, state_->params.grassRadius) * 57.2958, 1) + " DEG", kColGreen, 1});
+        vp.hudLines.push_back({"PARAMS    : K=" + fmt(state_->params.grassStiff, 1) +
+                               " | C=" + fmt(state_->params.grassDamp, 1) + " | WIND=" + fmt(state_->params.grassWind, 1), kColBodyLine, 1});
+        snap.panels.push_back(std::move(vp));
+
+    } else if (sceneId_ == 20 && state_->s20Vehicle) {
+        snap.headerTitle = "SCENE 20 [GAP 3]: 480HZ VEHICLE SUSPENSION + ANTI-ROLL BAR  FRAME " + std::to_string(frame_);
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "8-Substep (480Hz) 4-Wheel Raycast Suspension + Speed Bumps";
+        vp.is3D = true;
+        vp.groundY = 0.0f;
+        vp.drawGroundGrid3D = false;
+
+        const auto& vpos = state_->s20Vehicle->position();
+        const auto& vrot = state_->s20Vehicle->orientation();
+        vp.cam3D.target = {static_cast<float>(vpos.x), 0.75f, static_cast<float>(vpos.z)};
+        vp.cam3D.yawRad = 0.78f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.28f + camPitchOffset_;
+        vp.cam3D.distance = 7.8f;
+        vp.cam3D.fovDeg = 42.0f;
+
+        // Road surface strip with 3D speed bumps around vehicle X
+        {
+            TexturedMeshDraw road;
+            const int segs = 60;
+            const float xStart = static_cast<float>(vpos.x) - 10.0f;
+            const float xEnd   = static_cast<float>(vpos.x) + 14.0f;
+            for (int i = 0; i <= segs; ++i) {
+                const float x = xStart + (xEnd - xStart) * (static_cast<float>(i) / segs);
+                const float y = static_cast<float>(state_->s20Vehicle->roadHeightAt(x, 0.0));
+                const float y2 = static_cast<float>(state_->s20Vehicle->roadHeightAt(x + 0.08, 0.0));
+                mphys::Vec3 n = mphys::Vec3{-(y2 - y) / 0.08, 1.0, 0.0}.normalized();
+                road.positions.push_back({x, y, -3.0f});
+                road.positions.push_back({x, y,  3.0f});
+                road.normals.push_back({static_cast<float>(n.x), static_cast<float>(n.y), 0.0f});
+                road.normals.push_back({static_cast<float>(n.x), static_cast<float>(n.y), 0.0f});
+                road.uvs.push_back({static_cast<float>(i) / segs, 0.0f});
+                road.uvs.push_back({static_cast<float>(i) / segs, 1.0f});
+            }
+            for (int i = 0; i < segs; ++i) {
+                uint32_t a = static_cast<uint32_t>(i * 2);
+                road.indices.push_back(a); road.indices.push_back(a + 1); road.indices.push_back(a + 2);
+                road.indices.push_back(a + 2); road.indices.push_back(a + 1); road.indices.push_back(a + 3);
+            }
+            road.textureId = -1;
+            road.tint = {76, 86, 102, 255};
+            road.doubleSided = true;
+            vp.texturedMeshes.push_back(std::move(road));
+        }
+
+        // Chassis body + upper cabin
+        decltype(Box3DItem::rot) rq{static_cast<float>(vrot.w), static_cast<float>(vrot.x), static_cast<float>(vrot.y), static_cast<float>(vrot.z)};
+        Box3DItem chassis;
+        chassis.center = {static_cast<float>(vpos.x), static_cast<float>(vpos.y), static_cast<float>(vpos.z)};
+        chassis.halfExtents = {1.95f, 0.28f, 0.86f};
+        chassis.rot = rq;
+        chassis.fill = {56, 148, 232, 255};
+        chassis.wire = {190, 228, 255, 255};
+        vp.boxes3D.push_back(chassis);
+
+        const mphys::Vec3 cabWorld = vpos + vrot.rotate({-0.18, 0.44, 0.0});
+        Box3DItem cabin;
+        cabin.center = {static_cast<float>(cabWorld.x), static_cast<float>(cabWorld.y), static_cast<float>(cabWorld.z)};
+        cabin.halfExtents = {0.95f, 0.24f, 0.72f};
+        cabin.rot = rq;
+        cabin.fill = {185, 225, 252, 240};
+        cabin.wire = {95, 145, 195, 255};
+        vp.boxes3D.push_back(cabin);
+
+        // 4 Wheels + suspension spring struts colored by compression
+        for (const auto& w : state_->s20Vehicle->wheels()) {
+            const float compRatio = static_cast<float>(std::clamp(w.compression / 0.35, 0.0, 1.0));
+            const ColorRGBA strutCol{
+                static_cast<uint8_t>(60 + 195 * compRatio),
+                static_cast<uint8_t>(235 - 140 * compRatio),
+                85, 255
+            };
+            vp.lines3D.push_back({
+                {static_cast<float>(w.mountWorld.x), static_cast<float>(w.mountWorld.y), static_cast<float>(w.mountWorld.z)},
+                {static_cast<float>(w.wheelCenterWorld.x), static_cast<float>(w.wheelCenterWorld.y), static_cast<float>(w.wheelCenterWorld.z)},
+                strutCol
+            });
+            Box3DItem wheel;
+            wheel.center = {static_cast<float>(w.wheelCenterWorld.x), static_cast<float>(w.wheelCenterWorld.y), static_cast<float>(w.wheelCenterWorld.z)};
+            wheel.halfExtents = {0.34f, 0.34f, 0.14f};
+            wheel.rot = rq;
+            wheel.fill = {36, 42, 52, 255};
+            wheel.wire = {145, 165, 190, 255};
+            vp.boxes3D.push_back(wheel);
+        }
+
+        vp.badge = state_->params.vehUse480Hz ? "480HZ (8 SUBSTEPS)" : "60HZ (1 SUBSTEP)";
+        vp.badgeColor = state_->params.vehUse480Hz ? kColGreen : ColorRGBA{248, 113, 113, 255};
+        vp.hudLines.push_back({"SOLVER    : " + std::string(state_->params.vehUse480Hz ? "480HZ (8x)" : "60HZ (1x)") +
+                               " | ARB=" + (state_->params.vehAntiRoll ? "ON" : "OFF") +
+                               " | K=" + fmt(state_->params.vehStiffK, 0) + " KN/M", kColText, 1});
+        vp.hudLines.push_back({"CHASSIS   : Y=" + fmt(vpos.y, 2) + "M | ROLL=" +
+                               fmt(state_->s20Vehicle->rollAngleRad() * 57.2958, 2) + " DEG | PITCH=" +
+                               fmt(state_->s20Vehicle->pitchAngleRad() * 57.2958, 2) + " DEG", kColGreen, 1});
+        vp.hudLines.push_back({"SPEED     : " + fmt(state_->s20Vehicle->velocity().len(), 1) +
+                               " M/S | PENETRATION=" + fmt(state_->s20Vehicle->maxChassisPenetration(), 4) + " M", kColBodyLine, 1});
+        snap.panels.push_back(std::move(vp));
+
+    } else if (sceneId_ == 21 && state_->s21Fracture) {
+        snap.headerTitle = "SCENE 21 [GAP 4]: NESTED CLUSTER FRACTURE + DUAL MATERIALS  FRAME " + std::to_string(frame_);
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "Pre-Fractured Convex Shards + Outer/Cut Dual Materials + Proxies";
+        vp.is3D = true;
+        vp.groundY = 0.0f;
+        vp.drawGroundGrid3D = true;
+        vp.cam3D.target = {0.5f, 0.95f, 0.0f};
+        vp.cam3D.yawRad = 0.72f + camYawOffset_;
+        vp.cam3D.pitchRad = 0.28f + camPitchOffset_;
+        vp.cam3D.distance = 5.6f;
+        vp.cam3D.fovDeg = 42.0f;
+
+        // Render active bodies split into Material 0 (outer stone grey) & Material 1 (interior cut terracotta)
+        TexturedMeshDraw outerMesh;
+        outerMesh.textureId = -1;
+        outerMesh.tint = {152, 164, 178, 255}; // Cool weathered stone exterior
+        outerMesh.doubleSided = true;
+
+        TexturedMeshDraw innerMesh;
+        innerMesh.textureId = -1;
+        innerMesh.tint = {232, 122, 68, 255};  // Warm terracotta/amber interior fracture cut
+        innerMesh.doubleSided = true;
+
+        const auto& shards = state_->s21Fracture->shards();
+        for (const auto& b : state_->s21Fracture->bodies()) {
+            if (!b.active) continue;
+            for (size_t k = 0; k < b.shardIndices.size(); ++k) {
+                const auto& sh = shards[static_cast<size_t>(b.shardIndices[k])];
+                const mphys::Vec3 off = b.shardLocalOffsets[k];
+                for (const auto& t : sh.triangles) {
+                    auto& dst = (t.materialId == 0) ? outerMesh : innerMesh;
+                    const uint32_t baseIdx = static_cast<uint32_t>(dst.positions.size());
+                    const mphys::Vec3 w0 = b.pos + b.rot.rotate(t.v0 + off);
+                    const mphys::Vec3 w1 = b.pos + b.rot.rotate(t.v1 + off);
+                    const mphys::Vec3 w2 = b.pos + b.rot.rotate(t.v2 + off);
+                    const mphys::Vec3 wn = b.rot.rotate(t.normal).normalized();
+                    dst.positions.push_back({static_cast<float>(w0.x), static_cast<float>(w0.y), static_cast<float>(w0.z)});
+                    dst.positions.push_back({static_cast<float>(w1.x), static_cast<float>(w1.y), static_cast<float>(w1.z)});
+                    dst.positions.push_back({static_cast<float>(w2.x), static_cast<float>(w2.y), static_cast<float>(w2.z)});
+                    Float3 fn{static_cast<float>(wn.x), static_cast<float>(wn.y), static_cast<float>(wn.z)};
+                    dst.normals.push_back(fn); dst.normals.push_back(fn); dst.normals.push_back(fn);
+                    dst.uvs.push_back({static_cast<float>(t.uv0[0]), static_cast<float>(t.uv0[1])});
+                    dst.uvs.push_back({static_cast<float>(t.uv1[0]), static_cast<float>(t.uv1[1])});
+                    dst.uvs.push_back({static_cast<float>(t.uv2[0]), static_cast<float>(t.uv2[1])});
+                    dst.indices.push_back(baseIdx);
+                    dst.indices.push_back(baseIdx + 1);
+                    dst.indices.push_back(baseIdx + 2);
+                }
+            }
+            if (state_->params.fracShowProxy || showDebug_) {
+                const auto& mn = b.proxy.aabbMin;
+                const auto& mx = b.proxy.aabbMax;
+                mphys::Vec3 lc[8] = {
+                    {mn.x,mn.y,mn.z},{mx.x,mn.y,mn.z},{mx.x,mx.y,mn.z},{mn.x,mx.y,mn.z},
+                    {mn.x,mn.y,mx.z},{mx.x,mn.y,mx.z},{mx.x,mx.y,mx.z},{mn.x,mx.y,mx.z}
+                };
+                Float3 wc[8];
+                for (int c = 0; c < 8; ++c) {
+                    mphys::Vec3 p = b.pos + b.rot.rotate(lc[c]);
+                    wc[c] = {static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)};
+                }
+                const int ed[12][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}};
+                for (auto& e : ed) vp.lines3D.push_back({wc[e[0]], wc[e[1]], {74, 222, 128, 220}});
+            }
+        }
+        if (!outerMesh.indices.empty()) vp.texturedMeshes.push_back(std::move(outerMesh));
+        if (!innerMesh.indices.empty()) vp.texturedMeshes.push_back(std::move(innerMesh));
+
+        // Crimson impactor projectile
+        const auto& pr = state_->s21Fracture->projectile();
+        if (pr.active) {
+            Box3DItem ball;
+            ball.center = {static_cast<float>(pr.pos.x), static_cast<float>(pr.pos.y), static_cast<float>(pr.pos.z)};
+            const float r = static_cast<float>(pr.radius);
+            ball.halfExtents = {r, r, r};
+            ball.rot = {1, 0, 0, 0};
+            ball.fill = {239, 68, 68, 255};
+            ball.wire = {254, 202, 202, 255};
+            vp.boxes3D.push_back(ball);
+        }
+
+        vp.badge = "NESTED FRACTURE";
+        vp.badgeColor = kColGreen;
+        vp.hudLines.push_back({"HIERARCHY : ROOT -> SUB-CLUSTER -> LEAF SHARDS (MAT0=STONE, MAT1=CUT)", kColText, 1});
+        vp.hudLines.push_back({"ACTIVE    : " + std::to_string(state_->s21Fracture->activeBodyCount()) +
+                               " BODIES | " + std::to_string(state_->s21Fracture->activeLeafCount()) +
+                               " LEAVES | " + std::to_string(state_->s21Fracture->sleepingBodyCount()) + " SLEEPING", kColGreen, 1});
+        vp.hudLines.push_back({"VOLUME    : " + fmt(state_->s21Fracture->totalShardVolume(), 3) +
+                               " M^3 (CONSERVED) | PEN=" + fmt(state_->s21Fracture->maxGroundPenetration(), 5) + "M", kColBodyLine, 1});
+        snap.panels.push_back(std::move(vp));
+
+    } else if (sceneId_ == 22 && state_->extLoaded) {
         snap.headerTitle = "EXTERNAL GLTF PREVIEW: " + state_->extModel.sourcePath + "  FRAME " + std::to_string(frame_);
         for (const auto& t : state_->extModel.textures) {
             snap.textures.push_back({t.width, t.height, t.rgba});
@@ -2442,10 +2888,14 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             {14, "14. [Shot1] Curl-Noise + Marching Cubes"},
             {15, "15. [Shot2] 3D FLIP Breaking Wave"},
             {16, "16. [Shot3] Canyon Waterfall + Mist"},
-            {17, "17. [Shot4] 96-Well Droplet Meniscus"}
+            {17, "17. [Shot4] 96-Well Droplet Meniscus"},
+            {18, "18. [Gap1] 3D Glider Aerodynamics"},
+            {19, "19. [Gap2] 2D Force-Field Grass"},
+            {20, "20. [Gap3] 480Hz Vehicle Suspension"},
+            {21, "21. [Gap4] Nested Rigid Fracture"}
         };
         if (state_->extLoaded) {
-            ui.scenes.push_back({18, "18. External --gltf Model"});
+            ui.scenes.push_back({22, "22. External --gltf Model"});
         }
 
         const auto& p = state_->params;
@@ -2574,6 +3024,44 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             addHeader("h.drpmet", "Live Diagnostics");
             addMetric("m.dmen", "Wall - Center Y", fmt(state_->s17Droplet->meniscusDeltaY(), 4) + " m", {74, 222, 128, 255});
             addMetric("m.dpts", "SPH Particles", std::to_string(state_->s17Droplet->particles().size()), {125, 211, 252, 255});
+        } else if (sceneId_ == 18 && state_->s18Glider) {
+            addHeader("h.aero", "3D Glider Aerodynamics");
+            addFloat("aero.trim", "Pitch Trim", p.aeroTrimDeg, -6.0f, 6.0f, "%.1f deg");
+            addFloat("aero.wind", "Wind X", p.aeroWindX, -8.0f, 8.0f, "%.1f m/s");
+            addFloat("aero.thermal", "Thermal Updraft", p.aeroThermal, 0.0f, 8.0f, "%.1f m/s");
+            addBtn("btn.relaunchGlider", "Relaunch Glider");
+            addHeader("h.aeromet", "Live Diagnostics");
+            addMetric("m.ald", "Lift / Drag", fmt(state_->s18Glider->glideRatio(), 2), {74, 222, 128, 255});
+            addMetric("m.aalt", "Altitude", fmt(state_->s18Glider->position().y, 2) + " m", {125, 211, 252, 255});
+        } else if (sceneId_ == 19 && state_->s19Grass) {
+            addHeader("h.grs", "2D Force-Field Grass");
+            addFloat("grass.stiff", "Blade Stiffness", p.grassStiff, 8.0f, 60.0f, "%.1f");
+            addFloat("grass.damp", "Blade Damping", p.grassDamp, 1.0f, 12.0f, "%.1f");
+            addFloat("grass.wind", "Wind Gust", p.grassWind, 0.0f, 10.0f, "%.1f");
+            addFloat("grass.radius", "Collider Radius", p.grassRadius, 0.4f, 1.6f, "%.2f m");
+            addHeader("h.grsmet", "Live Diagnostics");
+            addMetric("m.gmax", "Max Bend", fmt(state_->s19Grass->maxBend() * 57.2958, 1) + " deg", {74, 222, 128, 255});
+            addMetric("m.geng", "Spring Energy", fmt(state_->s19Grass->totalSpringEnergy(), 2), {125, 211, 252, 255});
+        } else if (sceneId_ == 20 && state_->s20Vehicle) {
+            addHeader("h.veh", "480Hz Vehicle Suspension");
+            addBool("veh.hz480", "480Hz (8 Substeps)", p.vehUse480Hz);
+            addBool("veh.arb", "Enable Anti-Roll Bar", p.vehAntiRoll);
+            addFloat("veh.stiff", "Spring Stiffness", p.vehStiffK, 20.0f, 180.0f, "%.0f kN/m");
+            addFloat("veh.speed", "Cruise Speed", p.vehSpeed, 0.0f, 16.0f, "%.1f m/s");
+            addBtn("btn.resetVehicle", "Reset Vehicle");
+            addHeader("h.vehmet", "Live Diagnostics");
+            addMetric("m.vroll", "Body Roll", fmt(state_->s20Vehicle->rollAngleRad() * 57.2958, 2) + " deg", {74, 222, 128, 255});
+            addMetric("m.vspd", "Speed", fmt(state_->s20Vehicle->velocity().len(), 1) + " m/s", {125, 211, 252, 255});
+        } else if (sceneId_ == 21 && state_->s21Fracture) {
+            addHeader("h.frc", "Nested Cluster Fracture");
+            addFloat("frac.rootTh", "Root Break Imp", p.fracRootTh, 5.0f, 50.0f, "%.1f");
+            addFloat("frac.subTh", "Sub Break Imp", p.fracSubTh, 10.0f, 70.0f, "%.1f");
+            addFloat("frac.speed", "Impact Speed", p.fracShotSpeed, 6.0f, 40.0f, "%.1f m/s");
+            addBool("frac.proxy", "Show Hull Proxies", p.fracShowProxy);
+            addBtn("btn.fireFracture", "Fire Impactor");
+            addHeader("h.frcmet", "Live Diagnostics");
+            addMetric("m.fact", "Active Bodies", std::to_string(state_->s21Fracture->activeBodyCount()), {74, 222, 128, 255});
+            addMetric("m.flf",  "Leaf Shards",   std::to_string(state_->s21Fracture->activeLeafCount()), {125, 211, 252, 255});
         } else if (sceneId_ == 3 || sceneId_ == 5) {
             addHeader("h.cl", "Cloth Simulation");
             addFloat("cloth.gravityY", "Gravity Y", p.clothGravityY, -20.0f, -1.0f, "%.2f");

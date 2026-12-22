@@ -1,7 +1,7 @@
 # Mobile Physics Simulation Theory Verification (C++17)
 
 面向移动端物理仿真的 **零第三方依赖 C++17 完整理论验证、ARM NEON SIMD 向量化、2D/3D 柔体流体与解耦 SDL3 可视化工程**。  
-工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**13 套独立 `ctest` 测试、`physics_verify` 63 项定量断言**，含 4 个分镜前沿物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
+工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**15 套独立 `ctest` 测试、`physics_verify` 72 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
 
 ## 全书算法 100% 覆盖对照表
 
@@ -24,6 +24,10 @@
 | 分镜扩展 3 | 阶梯山谷高度场瀑布粒子碰撞 + `InteractiveFog2D` 潭面水雾耦合 | `waterfall.hpp/.cpp` | `test_showreel_physics` (6/6) | Scene 16 |
 | 分镜扩展 4 | Akinci 2013 Cohesion + Curvature 表面张力 + 固液壁面附着力 SPH | `droplet_sph.hpp/.cpp` | `test_showreel_physics` (6/6) | Scene 17 |
 | 移动端离线管线 | `extensions/vat/` 移动端 VAT 顶点动画贴图烘焙（RGBA8 高低双字节 + JSON） | `mphys_ext_vat` (`MPHYS_BUILD_EXT_VAT`) | `test_vat_export` (3/3) | — |
+| 业务补齐 1 | 3D 攻角-速度耦合多翼面滑翔翼空气动力学 + 热上升气流 | `aerodynamics.hpp/.cpp` | `test_aero_grass` (5/5) | Scene 18 |
+| 业务补齐 2 | 2D 局部力场草地角度弹簧弯曲 + 移动角色尾迹 + 行进风波 | `grass_field.hpp/.cpp` | `test_aero_grass` (5/5) | Scene 19 |
+| 业务补齐 3 | 480Hz（8 子步）4 轮射线车辆悬挂 + 防倾杆 + 饱和轮胎摩擦 | `vehicle_suspension.hpp/.cpp` | `test_vehicle_fracture` (4/4) | Scene 20 |
+| 业务补齐 4 | 离线预破碎（体积守恒 + 内外双材质/UV）+ 简化凸包代理 + 多级嵌套 Cluster 冲量解绑 | `fracture.hpp/.cpp` | `test_vehicle_fracture` (4/4) | Scene 21 |
 
 ## 完整目录结构
 
@@ -206,6 +210,17 @@ cmake --build build-android-arm64 -j
 | Scene 16 (Shot 3)：阶梯山谷瀑布碰撞 + 3D 潭面水雾耦合 | Scene 17 (Shot 4)：96 孔板 Akinci 表面张力与亲水凹弯月面 |
 | --- | --- |
 | ![Shot 3](docs/vis/shot3_waterfall_fog.png) | ![Shot 4](docs/vis/shot4_droplet_meniscus.png) |
+
+
+### 4 大物理能力补齐场景实测预览（Scene 18–21，带 Dear ImGui 调参面板，`--gltf` 保留为 Scene 22）
+
+| Scene 18 (Gap 1)：3D 气动滑翔翼与热上升气流 | Scene 19 (Gap 2)：2D 局部力场草地弯曲与行进风波 |
+| --- | --- |
+| ![Gap 1](docs/vis/gap1_glider_aero.png) | ![Gap 2](docs/vis/gap2_grass_field.png) |
+
+| Scene 20 (Gap 3)：480Hz 车辆悬挂与防倾杆（减速带） | Scene 21 (Gap 4)：多级嵌套刚体破碎与内外双材质 |
+| --- | --- |
+| ![Gap 3](docs/vis/gap3_vehicle_480hz.png) | ![Gap 4](docs/vis/gap4_nested_fracture.png) |
 
 ### 9 大基础算法对照场景（Scene 1–9）
 
