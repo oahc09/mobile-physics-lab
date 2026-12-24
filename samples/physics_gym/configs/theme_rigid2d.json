@@ -1,0 +1,10 @@
+{
+  "scene": "theme_rigid2d",
+  "params": {
+    "body_count": 60,
+    "duration_s": 9,
+    "tilt_deg": 28,
+    "shake_mag": 18,
+    "move_avoidance": 1
+  }
+}

@@ -22,6 +22,7 @@
 #include "mphys/grass_field.hpp"
 #include "mphys/vehicle_suspension.hpp"
 #include "mphys/fracture.hpp"
+#include "mphys/theme_rigid2d.hpp"
 #include "mphys_ext/gltf/gltf_loader.hpp"
 #include "mphys_ext/gltf/mesh_binding.hpp"
 
@@ -267,6 +268,10 @@ struct SceneRunner::State {
     // Scene 21 (Gap 4: Multi-Level Nested Rigid Fracture + Dual Materials)
     std::unique_ptr<mphys::NestedFractureWorld> s21Fracture;
 
+    // Scene 23 (Theme Rigid2D Lockscreen)
+    std::unique_ptr<mphys::ThemeRigid2DWorld> s23Theme;
+    int s23ClockId = -1;
+
     // Textured glTF assets for Scenes 14-21
     TexAsset aPedestal, aWax, aWaveTank, aCliff, aLabDish;
     TexAsset aGlider, aValley, aBoulder, aMeadow, aBlade;
@@ -358,6 +363,12 @@ struct SceneRunner::State {
         float fracSubTh = 30.0f;
         float fracShotSpeed = 28.0f;
         bool  fracShowProxy = false;
+
+    // Scene 23: Theme Rigid2D Lockscreen
+    float themeTiltDeg   = 0.0f;
+    float themeClockY    = 5.25f;
+    int   themeBodyCount = 60;
+    bool  themeLandscape = false;
     } params;
 };
 
@@ -382,7 +393,7 @@ bool SceneRunner::loadExternalGltf(const std::string& gltfPath) {
 }
 
 void SceneRunner::selectScene(int sceneId) {
-    sceneId_ = std::max(1, std::min(21, sceneId));
+    sceneId_ = (sceneId == 23) ? 23 : std::max(1, std::min(21, sceneId));
     camYawOffset_ = 0.0f;
     camPitchOffset_ = 0.0f;
     reset();
@@ -395,6 +406,7 @@ void SceneRunner::applyUiCommand(const UiCommand& cmd) {
         case UiCommandKind::SelectScene:
             if (cmd.intVal >= 1 && cmd.intVal <= 21) selectScene(cmd.intVal);
             else if (cmd.intVal == 22 && state_->extLoaded) { sceneId_ = 22; frame_ = 0; }
+            else if (cmd.intVal == 23) { selectScene(23); }
             return;
         case UiCommandKind::TogglePause:
             togglePause();
@@ -463,6 +475,19 @@ void SceneRunner::applyUiCommand(const UiCommand& cmd) {
             else if (cmd.id == "veh.speed")      { p.vehSpeed = cmd.floatVal; if (state_->s20Vehicle) state_->s20Vehicle->setTargetSpeed(p.vehSpeed); }
             else if (cmd.id == "frac.rootTh")    { p.fracRootTh = cmd.floatVal; if (state_->s21Fracture) state_->s21Fracture->setBreakThresholds(p.fracRootTh, p.fracSubTh); }
             else if (cmd.id == "frac.subTh")     { p.fracSubTh = cmd.floatVal; if (state_->s21Fracture) state_->s21Fracture->setBreakThresholds(p.fracRootTh, p.fracSubTh); }
+            else if (cmd.id == "theme.tiltDeg") {
+                p.themeTiltDeg = cmd.floatVal;
+                if (state_->s23Theme) {
+                    const double rad = static_cast<double>(p.themeTiltDeg) * mphys::kPi / 180.0;
+                    state_->s23Theme->setTiltInput(10.0 * std::sin(rad), -10.0 * std::cos(rad));
+                }
+            } else if (cmd.id == "theme.clockY") {
+                p.themeClockY = cmd.floatVal;
+                if (state_->s23Theme && state_->s23ClockId >= 0) {
+                    const double w = state_->s23Theme->width();
+                    state_->s23Theme->updateAvoidanceRegion(state_->s23ClockId, 0.5 * w, p.themeClockY, 1.05, 0.36, 0.12);
+                }
+            }
             else if (cmd.id == "frac.speed")     { p.fracShotSpeed = cmd.floatVal; }
             else if (cmd.id == "water.ripple")   { p.rippleScale = cmd.floatVal; }
             return;
@@ -470,6 +495,7 @@ void SceneRunner::applyUiCommand(const UiCommand& cmd) {
             if (cmd.id == "rigid.substeps")      { p.substeps = std::clamp(cmd.intVal, 1, 8); }
             else if (cmd.id == "rigid.iters")    { p.solverIters = std::clamp(cmd.intVal, 1, 20); }
             else if (cmd.id == "cloth.substeps") { p.clothSubsteps = std::clamp(cmd.intVal, 1, 8); if (sceneId_ == 10) reset(); }
+            else if (cmd.id == "theme.bodyCount") { p.themeBodyCount = std::clamp(cmd.intVal, 12, 80); if (sceneId_ == 23) reset(); }
             else if (cmd.id == "soft.substeps")  { p.vbdSubsteps = std::clamp(cmd.intVal, 1, 8); }
             else if (cmd.id == "soft.iters")     { p.vbdIters = std::clamp(cmd.intVal, 1, 16); }
             else if (cmd.id == "fluid.pbfIters") { p.pbfIters = std::clamp(cmd.intVal, 1, 10); }
@@ -518,6 +544,21 @@ void SceneRunner::applyUiCommand(const UiCommand& cmd) {
             } else if (cmd.id == "btn.fireFracture" && sceneId_ == 21 && state_->s21Fracture) {
                 state_->s21Fracture->reset();
                 state_->s21Fracture->launchProjectile({-2.5, 1.25, 0.0}, {p.fracShotSpeed, 0.25, 0.0}, 0.28, 7.5);
+            } else if (cmd.id == "btn.themeShake" && sceneId_ == 23 && state_->s23Theme) {
+                state_->s23Theme->feedShakeAccel(14.0, 14.0);
+            } else if (cmd.id == "btn.themeFling" && sceneId_ == 23 && state_->s23Theme) {
+                if (state_->s23Theme->dynamicBodyCount() > 0) {
+                    state_->s23Theme->applyImpulse(0, 1.8, 3.2);
+                }
+            } else if (cmd.id == "btn.themeRotate" && sceneId_ == 23 && state_->s23Theme) {
+                p.themeLandscape = !p.themeLandscape;
+                const double nw = p.themeLandscape ? 6.4 : 3.6;
+                const double nh = p.themeLandscape ? 3.6 : 6.4;
+                state_->s23Theme->setBounds(nw, nh);
+                p.themeClockY = std::min(p.themeClockY, static_cast<float>(nh - 0.6));
+                if (state_->s23ClockId >= 0) {
+                    state_->s23Theme->updateAvoidanceRegion(state_->s23ClockId, 0.5 * nw, p.themeClockY, 1.05, 0.36, 0.12);
+                }
             }
             return;
     }
@@ -915,6 +956,30 @@ void SceneRunner::reset() {
         state_->s21Fracture = std::make_unique<mphys::NestedFractureWorld>(fcfg);
         state_->s21Fracture->launchProjectile({-2.5, 1.25, 0.0}, {state_->params.fracShotSpeed, 0.25, 0.0}, 0.28, 7.5);
     }
+    // Scene 23: Theme Rigid2D Lockscreen
+    {
+        mphys::ThemeRigid2DConfig tcfg;
+        tcfg.width = state_->params.themeLandscape ? 6.4 : 3.6;
+        tcfg.height = state_->params.themeLandscape ? 3.6 : 6.4;
+        state_->s23Theme = std::make_unique<mphys::ThemeRigid2DWorld>(tcfg);
+        const int n = std::clamp(state_->params.themeBodyCount, 12, 80);
+        state_->s23Theme->reserve(static_cast<size_t>(n) + 4, 4);
+        const double cy = std::min(static_cast<double>(state_->params.themeClockY), tcfg.height - 0.6);
+        state_->s23ClockId = state_->s23Theme->addAvoidanceRegion({0.5 * tcfg.width, cy, 1.05, 0.36, 0.12, true});
+        for (int i = 0; i < n; ++i) {
+            mphys::ThemeBodyDesc d;
+            const int cols = 6;
+            const int col = i % cols;
+            const int row = i / cols;
+            d.x = 0.45 + col * ((tcfg.width - 0.9) / std::max(1, cols - 1)) + ((row % 2) ? 0.06 : -0.06);
+            d.y = 0.30 + row * 0.40;
+            d.th = 0.06 * ((i % 5) - 2);
+            if (i % 3 == 0) { d.shape = mphys::ShapeType2D::Box; d.width = 0.36; d.height = 0.28; }
+            else if (i % 3 == 1) { d.shape = mphys::ShapeType2D::Circle; d.radius = 0.155; }
+            else { d.shape = mphys::ShapeType2D::RoundedRect; d.width = 0.38; d.height = 0.28; d.radius = 0.07; }
+            state_->s23Theme->addBody(d);
+        }
+    }
 }
 
 void SceneRunner::step(double dt) {
@@ -1096,6 +1161,8 @@ void SceneRunner::step(double dt) {
         state_->s20Vehicle->step(dt);
     } else if (sceneId_ == 21 && state_->s21Fracture) {
         state_->s21Fracture->step(dt);
+    } else if (sceneId_ == 23 && state_->s23Theme) {
+        state_->s23Theme->step(dt);
     }
 }
 
@@ -3115,6 +3182,70 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
                                " M^3 (CONSERVED) | PEN=" + fmt(state_->s21Fracture->maxGroundPenetration(), 5) + "M", kColBodyLine, 1});
         snap.panels.push_back(std::move(vp));
 
+    } else if (sceneId_ == 23 && state_->s23Theme) {
+        const auto& world = *state_->s23Theme;
+        const auto st = world.computeStats();
+        const float w = static_cast<float>(world.width());
+        const float h = static_cast<float>(world.height());
+
+        ViewportPanel vp;
+        vp.normX = 0.0f; vp.normY = bodyY; vp.normW = 1.0f; vp.normH = bodyH;
+        vp.title = "SCENE 23: THEME RIGID2D LOCKSCREEN (TGS + BROADPHASE + ISLAND SLEEP)";
+        vp.is3D = false;
+        vp.cam2DCenter = {0.5f * w, 0.5f * h};
+        vp.cam2DViewHeight = std::max(h, w) * 1.18f;
+
+        // Screen border
+        const ColorRGBA colBorder{160, 175, 195, 255};
+        vp.lines2D.push_back({{0.0f, 0.0f}, {w, 0.0f}, colBorder, 2.0f});
+        vp.lines2D.push_back({{w, 0.0f}, {w, h}, colBorder, 2.0f});
+        vp.lines2D.push_back({{w, h}, {0.0f, h}, colBorder, 2.0f});
+        vp.lines2D.push_back({{0.0f, h}, {0.0f, 0.0f}, colBorder, 2.0f});
+
+        // Avoidance region (clock widget)
+        mphys::ThemeAvoidanceRegion reg;
+        if (state_->s23ClockId >= 0 && world.getAvoidanceRegion(state_->s23ClockId, reg) && reg.enabled) {
+            Box2DItem clk;
+            clk.center = {static_cast<float>(reg.cx), static_cast<float>(reg.cy)};
+            clk.halfExtents = {static_cast<float>(reg.halfW), static_cast<float>(reg.halfH)};
+            clk.angleRad = 0.0f;
+            clk.fill = {210, 75, 85, 200};
+            clk.outline = {250, 140, 145, 255};
+            vp.boxes2D.push_back(clk);
+        }
+
+        // Dynamic bodies
+        const int n = world.dynamicBodyCount();
+        std::vector<mphys::ThemeBodyTransform> xfs(static_cast<size_t>(n));
+        world.copyTransforms(xfs.data(), n);
+        for (const auto& xf : xfs) {
+            ColorRGBA fill = xf.sleeping
+                ? ColorRGBA{95, 130, 165, 255}
+                : (xf.shape == mphys::ShapeType2D::Circle ? ColorRGBA{90, 215, 155, 255}
+                   : (xf.shape == mphys::ShapeType2D::RoundedRect ? ColorRGBA{245, 190, 85, 255}
+                      : ColorRGBA{110, 180, 250, 255}));
+            ColorRGBA line = xf.sleeping ? ColorRGBA{140, 165, 195, 255} : ColorRGBA{235, 245, 255, 255};
+            if (xf.shape == mphys::ShapeType2D::Circle) {
+                vp.circles2D.push_back({{static_cast<float>(xf.x), static_cast<float>(xf.y)},
+                                        static_cast<float>(xf.radius), fill, line});
+            } else {
+                Box2DItem bi;
+                bi.center = {static_cast<float>(xf.x), static_cast<float>(xf.y)};
+                bi.halfExtents = {static_cast<float>(xf.hx), static_cast<float>(xf.hy)};
+                bi.angleRad = static_cast<float>(xf.th);
+                bi.fill = fill;
+                bi.outline = line;
+                vp.boxes2D.push_back(bi);
+            }
+        }
+
+        vp.badge = st.allAsleep ? "ALL ASLEEP" : "AWAKE";
+        vp.badgeColor = st.allAsleep ? kColGreen : kColBodyLine;
+        vp.hudLines.push_back({"BODIES : " + std::to_string(st.awakeCount) + " / " + std::to_string(st.dynamicCount) +
+                               " AWAKE | OOB=" + std::to_string(st.outOfBoundsCount), kColText, 1});
+        vp.hudLines.push_back({"MAX PEN: " + fmt(st.maxPenetration, 4) + " m | AVOID OVERLAP=" +
+                               std::to_string(st.avoidanceOverlapCount), kColBodyLine, 1});
+        snap.panels.push_back(std::move(vp));
     } else if (sceneId_ == 22 && state_->extLoaded) {
         snap.headerTitle = "EXTERNAL GLTF PREVIEW: " + state_->extModel.sourcePath + "  FRAME " + std::to_string(frame_);
         for (const auto& t : state_->extModel.textures) {
@@ -3205,7 +3336,8 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             {18, "18. [Gap1] 3D Glider Aerodynamics"},
             {19, "19. [Gap2] 2D Force-Field Grass"},
             {20, "20. [Gap3] 480Hz Vehicle Suspension"},
-            {21, "21. [Gap4] Nested Rigid Fracture"}
+            {21, "21. [Gap4] Nested Rigid Fracture"},
+            {23, "23. [Theme] Lockscreen Rigid2D"}
         };
         if (state_->extLoaded) {
             ui.scenes.push_back({22, "22. External --gltf Model"});
@@ -3375,6 +3507,23 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             addHeader("h.frcmet", "Live Diagnostics");
             addMetric("m.fact", "Active Bodies", std::to_string(state_->s21Fracture->activeBodyCount()), {74, 222, 128, 255});
             addMetric("m.flf",  "Leaf Shards",   std::to_string(state_->s21Fracture->activeLeafCount()), {125, 211, 252, 255});
+        } else if (sceneId_ == 23 && state_->s23Theme) {
+            const auto st = state_->s23Theme->computeStats();
+            addHeader("h.thm", "Theme Rigid2D Lockscreen");
+            addFloat("theme.tiltDeg", "Tilt Angle", p.themeTiltDeg, -60.0f, 60.0f, "%.1f deg");
+            addFloat("theme.clockY", "Clock Widget Y", p.themeClockY, 1.5f, 5.5f, "%.2f m");
+            addInt("theme.bodyCount", "Body Count", p.themeBodyCount, 12, 80);
+            addBtn("btn.themeShake", "Trigger Shake");
+            addBtn("btn.themeFling", "Fling Body");
+            addBtn("btn.themeRotate", "Rotate Bounds (Portrait/Landscape)");
+            addHeader("h.thmmet", "Live Diagnostics");
+            addMetric("m.tawake", "Awake Bodies", std::to_string(st.awakeCount) + " / " + std::to_string(st.dynamicCount),
+                      st.allAsleep ? UiMetricColor{74, 222, 128, 255} : UiMetricColor{125, 211, 252, 255});
+            addMetric("m.tsleep", "All Asleep", st.allAsleep ? "YES" : "NO",
+                      st.allAsleep ? UiMetricColor{74, 222, 128, 255} : UiMetricColor{251, 191, 36, 255});
+            addMetric("m.tpen", "Max Penetration", fmt(st.maxPenetration, 4) + " m", {226, 232, 240, 255});
+            addMetric("m.toob", "Out of Bounds", std::to_string(st.outOfBoundsCount),
+                      st.outOfBoundsCount == 0 ? UiMetricColor{74, 222, 128, 255} : UiMetricColor{248, 113, 113, 255});
         } else if (sceneId_ == 3 || sceneId_ == 5) {
             addHeader("h.cl", "Cloth Simulation");
             addFloat("cloth.gravityY", "Gravity Y", p.clothGravityY, -20.0f, -1.0f, "%.2f");

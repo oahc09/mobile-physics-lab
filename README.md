@@ -1,7 +1,7 @@
 # Mobile Physics Simulation Theory Verification (C++17)
 
 面向移动端物理仿真的 **零第三方依赖 C++17 完整理论验证、ARM NEON SIMD 向量化、2D/3D 柔体流体与解耦 SDL3 可视化工程**。  
-工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**20 套独立 `ctest` 测试、`physics_verify` 83 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
+工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**22 套独立 `ctest` 测试、`physics_verify` 87 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
 
 ## 全书算法 100% 覆盖对照表
 
@@ -9,6 +9,7 @@
 | --- | --- | --- | --- | --- |
 | 第 2 章 | 显式欧拉 / 辛欧拉 / 隐式后向欧拉 | `integrators.hpp/.cpp` | `test_integrators` (6/6) | — |
 | 第 3 章 | 2D/3D 刚体、四元数、PGS / TGS / XPBD / AVBD | `rigid_body.hpp/.cpp`, `solvers.hpp/.cpp`, `rigid3d.hpp/.cpp` | `test_solvers` (7/7), `test_3d` (9/9) | Scene 1, 2, 4 |
+| 互动主题 A1–A2 | 2D 混合形状（Box/Circle/RoundedRect）、动态重力、2D 岛屿休眠、零分配 1D SAP 宽相与互动主题刚体世界（倾斜/摇晃/拖甩/避让） | `rigid_body.hpp/.cpp`, `solvers.hpp/.cpp`, `theme_rigid2d.hpp/.cpp` | `test_rigid2d_core` (6/6), `test_theme_rigid2d` (4/4), `test_physics_gym` (20/20) | Scene 23 (`theme_rigid2d`)
 | 第 4.1 节 | 宽相：Dynamic BVH (SAH)、Sweep-and-Prune、Spatial Hash | `broadphase.hpp/.cpp` | `test_broadphase_sched` (8/8) | Scene 6 |
 | 第 4.2–4.3 节 | 2D/3D GJK+EPA、SAT、3D CCD (Conservative Advancement)、Box-Box Sutherland-Hodgman 4 点裁剪 | `collision.hpp/.cpp`, `collision3d.hpp/.cpp` | `test_collision` (8/8), `test_broadphase_sched` | Scene 6 |
 | 第 5.1 & 5.5 节 | 2D/3D 布料 XPBD + LRA + 胶囊体代理 + 空间哈希自碰撞 | `cloth.hpp/.cpp`, `cloth3d.hpp/.cpp` | `test_cloth` (4/4), `test_3d`, `test_softbody_cosserat` | Scene 3, 5 |

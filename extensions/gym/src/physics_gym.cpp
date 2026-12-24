@@ -12,6 +12,7 @@
 #include "mphys/softbody.hpp"
 #include "mphys/cosserat.hpp"
 #include "mphys/timestep_budget.hpp"
+#include "mphys/theme_rigid2d.hpp"
 #include "mphys/rigid3d.hpp"
 #include "mphys_ext/gym/soft_raster.hpp"
 
@@ -1744,6 +1745,28 @@ const std::vector<SceneSpec>& sceneRegistry() {
             };
             r.push_back(s);
         }
+        {
+            SceneSpec s;
+            s.id = "theme_rigid2d";
+            s.description = "Lockscreen/theme 2D rigid-body stack: mixed shapes, tilt, shake, fling, moving avoidance, island sleep";
+            s.params = {
+                {"body_count", "integer", "60", "number of mixed 2D dynamic bodies", {}},
+                {"duration_s", "number", "9.0", "total simulated duration (s)", {}},
+                {"tilt_deg", "number", "28.0", "tilt angle during tilt phase (deg)", {}},
+                {"shake_mag", "number", "18.0", "shake acceleration magnitude (m/s^2)", {}},
+                {"move_avoidance", "integer", "1", "1 = sweep clock avoidance region, 0 = static", {}},
+            };
+            s.metrics = {
+                {"max_penetration_m", "maximum contact penetration observed (m)"},
+                {"time_to_sleep_s", "simulated time from end of inputs to all-asleep (s)"},
+                {"wake_frames", "number of frames with at least one awake body"},
+                {"out_of_bounds", "cumulative out-of-bounds body-frame violations"},
+                {"avoidance_overlaps", "cumulative avoidance-region overlap violations"},
+                {"all_asleep_final", "1 if all dynamic bodies are asleep at end"},
+                {"stable", "finite, zero OOB, zero avoidance overlaps, converged to sleep"},
+            };
+            r.push_back(s);
+        }
         return r;
     }();
     return reg;
@@ -2045,6 +2068,192 @@ bool writeContactSheet(const CaptureCtx& cap, const std::string& path, bool pass
     return writePngRGB(path, sheet);
 }
 
+
+// ============================ theme_rigid2d ============================
+Json runThemeRigid2D(const Params& p, bool& passed) {
+    const int bodyCount = p.integer("body_count", 60, 4, 120);
+    const double dur = p.num("duration_s", 9.0, 2.0, 20.0);
+    const double tiltDeg = p.num("tilt_deg", 28.0, 0.0, 90.0);
+    const double shakeMag = p.num("shake_mag", 18.0, 0.0, 40.0);
+    const bool moveAvoid = p.integer("move_avoidance", 1, 0, 1) == 1;
+
+    mphys::ThemeRigid2DConfig cfg;
+    cfg.width = 3.6;
+    cfg.height = 6.4;
+    mphys::ThemeRigid2DWorld world(cfg);
+    world.reserve(static_cast<size_t>(bodyCount) + 4, 4);
+
+    const int clockId = world.addAvoidanceRegion({1.8, 5.25, 1.05, 0.36, 0.12, true});
+    const int cols = 6;
+    for (int i = 0; i < bodyCount; ++i) {
+        const int col = i % cols;
+        const int row = i / cols;
+        mphys::ThemeBodyDesc d;
+        d.x = 0.45 + col * 0.54 + ((row % 2) ? 0.07 : -0.07);
+        d.y = 0.30 + row * 0.40;
+        d.th = 0.06 * ((i % 5) - 2);
+        d.tag = static_cast<uint32_t>(i);
+        if (i % 3 == 0) {
+            d.shape = mphys::ShapeType2D::Box;
+            d.width = 0.36; d.height = 0.28;
+        } else if (i % 3 == 1) {
+            d.shape = mphys::ShapeType2D::Circle;
+            d.radius = 0.155;
+        } else {
+            d.shape = mphys::ShapeType2D::RoundedRect;
+            d.width = 0.38; d.height = 0.28; d.radius = 0.07;
+        }
+        world.addBody(d);
+    }
+
+    const double dt = 1.0 / 60.0;
+    const int totalFrames = std::max(120, static_cast<int>(std::lround(dur / dt)));
+    const int tiltStart  = static_cast<int>(totalFrames * 0.28);
+    const int tiltEnd    = static_cast<int>(totalFrames * 0.40);
+    const int shakeFrame = static_cast<int>(totalFrames * 0.44);
+    const int flingStart = static_cast<int>(totalFrames * 0.50);
+    const int flingEnd   = static_cast<int>(totalFrames * 0.54);
+    const int avoidStart = static_cast<int>(totalFrames * 0.58);
+    const int avoidEnd   = static_cast<int>(totalFrames * 0.68);
+    const int inputStopFrame = avoidEnd + 1;
+
+    capBounds(-0.35, cfg.width + 0.35, -0.35, cfg.height + 0.35);
+    capCsvHeader("frame,time_s,awake,all_asleep,max_pen,oob,avoid_overlap");
+
+    double maxPen = 0.0;
+    int wakeFrames = 0;
+    int oobTotal = 0;
+    int avoidOverlapTotal = 0;
+    int sleepAfterInputFrame = -1;
+    bool finite = true;
+    double stepTimeMsSum = 0.0;
+
+    std::vector<mphys::ThemeBodyTransform> xforms(static_cast<size_t>(bodyCount));
+
+    const auto tStart = Clock::now();
+    for (int f = 0; f < totalFrames; ++f) {
+        const double t = f * dt;
+        // Phase inputs
+        if (f >= tiltStart && f < tiltEnd) {
+            const double rad = tiltDeg * mphys::kPi / 180.0;
+            world.setTiltInput(10.0 * std::sin(rad), -10.0 * std::cos(rad));
+        } else {
+            const double nx = 0.18 * std::sin(f * 1.9);
+            const double ny = 0.18 * std::cos(f * 2.3);
+            world.setTiltInput(nx, -10.0 + ny);
+        }
+
+        if (f == shakeFrame && shakeMag > 0.0) {
+            world.feedShakeAccel(shakeMag * 0.55, shakeMag * 0.85);
+        }
+
+        if (f == flingStart) {
+            world.beginDrag(1.8, 1.2);
+        } else if (f > flingStart && f < flingEnd) {
+            const double u = static_cast<double>(f - flingStart) / std::max(1, flingEnd - flingStart);
+            world.moveDrag(1.8 + 1.4 * u, 1.2 + 3.2 * u, dt);
+        } else if (f == flingEnd) {
+            world.endDrag();
+        }
+
+        if (moveAvoid && f >= avoidStart && f <= avoidEnd) {
+            const double u = static_cast<double>(f - avoidStart) / std::max(1, avoidEnd - avoidStart);
+            const double cy = 5.25 - 2.3 * std::sin(mphys::kPi * u);
+            world.updateAvoidanceRegion(clockId, 1.8, cy, 1.05, 0.36, 0.12);
+        }
+
+        const auto ts = Clock::now();
+        world.step(dt);
+        stepTimeMsSum += msSince(ts);
+
+        const auto st = world.computeStats();
+        maxPen = std::max(maxPen, st.maxPenetration);
+        if (!st.allAsleep) ++wakeFrames;
+        oobTotal += st.outOfBoundsCount;
+        avoidOverlapTotal += st.avoidanceOverlapCount;
+        if (f >= inputStopFrame && st.allAsleep && sleepAfterInputFrame < 0) {
+            sleepAfterInputFrame = f - inputStopFrame;
+        }
+
+        world.copyTransforms(xforms.data(), bodyCount);
+        for (const auto& xf : xforms) {
+            if (!std::isfinite(xf.x) || !std::isfinite(xf.y) || !std::isfinite(xf.th)) finite = false;
+        }
+
+        capCsvRow(std::to_string(f + 1) + "," + fmtNum(t, 3) + "," + std::to_string(st.awakeCount) + "," +
+                  std::to_string(st.allAsleep ? 1 : 0) + "," + fmtNum(st.maxPenetration, 5) + "," +
+                  std::to_string(st.outOfBoundsCount) + "," + std::to_string(st.avoidanceOverlapCount));
+
+        if (capWantSnap(f + 1)) {
+            Snap sn;
+            sn.frame = f + 1;
+            // Screen border
+            const RGB borderCol{160, 175, 195};
+            sn.prims.push_back(primLine(0.0, 0.0, cfg.width, 0.0, borderCol));
+            sn.prims.push_back(primLine(cfg.width, 0.0, cfg.width, cfg.height, borderCol));
+            sn.prims.push_back(primLine(cfg.width, cfg.height, 0.0, cfg.height, borderCol));
+            sn.prims.push_back(primLine(0.0, cfg.height, 0.0, 0.0, borderCol));
+
+            // Avoidance region (clock)
+            mphys::ThemeAvoidanceRegion reg;
+            if (world.getAvoidanceRegion(clockId, reg) && reg.enabled) {
+                std::vector<std::pair<double, double>> rpts = {
+                    {reg.cx - reg.halfW, reg.cy - reg.halfH},
+                    {reg.cx + reg.halfW, reg.cy - reg.halfH},
+                    {reg.cx + reg.halfW, reg.cy + reg.halfH},
+                    {reg.cx - reg.halfW, reg.cy + reg.halfH},
+                };
+                sn.prims.push_back(primPoly(rpts, RGB{215, 90, 95}));
+            }
+
+            // Dynamic bodies
+            for (const auto& xf : xforms) {
+                RGB col = xf.sleeping
+                    ? RGB{95, 130, 165}
+                    : (xf.shape == mphys::ShapeType2D::Circle ? RGB{110, 225, 165}
+                       : (xf.shape == mphys::ShapeType2D::RoundedRect ? RGB{245, 195, 95} : RGB{120, 185, 250}));
+                if (xf.shape == mphys::ShapeType2D::Circle) {
+                    sn.prims.push_back(primCircle(xf.x, xf.y, std::max(2.0, xf.radius * 32.0), col, false));
+                } else {
+                    const double c = std::cos(xf.th), snA = std::sin(xf.th);
+                    const double hx = xf.hx, hy = xf.hy;
+                    std::vector<std::pair<double, double>> pts = {
+                        {xf.x + c * (-hx) - snA * (-hy), xf.y + snA * (-hx) + c * (-hy)},
+                        {xf.x + c * ( hx) - snA * (-hy), xf.y + snA * ( hx) + c * (-hy)},
+                        {xf.x + c * ( hx) - snA * ( hy), xf.y + snA * ( hx) + c * ( hy)},
+                        {xf.x + c * (-hx) - snA * ( hy), xf.y + snA * (-hx) + c * ( hy)},
+                    };
+                    sn.prims.push_back(primPoly(pts, col));
+                }
+            }
+            sn.lines.push_back("AWAKE=" + std::to_string(st.awakeCount) + "/" + std::to_string(bodyCount) +
+                               (st.allAsleep ? " [ASLEEP]" : ""));
+            sn.lines.push_back("PEN=" + fmtNum(st.maxPenetration, 4) + " OOB=" + std::to_string(st.outOfBoundsCount));
+            capPushSnap(sn);
+        }
+    }
+
+    const double wall = msSince(tStart);
+    (void)stepTimeMsSum;
+    const double timeToSleepS = (sleepAfterInputFrame >= 0) ? (sleepAfterInputFrame * dt) : -1.0;
+    const bool finalAsleep = world.allAsleep();
+    const bool stable = finite && (oobTotal == 0) && (avoidOverlapTotal == 0) && finalAsleep;
+    passed = stable && (maxPen < 0.12) && (timeToSleepS >= 0.0 && timeToSleepS <= 1.5);
+    const double score = stable ? clamp01(1.0 - 0.5 * std::min(1.0, maxPen / 0.15) - 0.3 * std::min(1.0, timeToSleepS / 1.5)) : 0.0;
+
+    Json m = Json::makeObject();
+    m.set("max_penetration_m", Json::makeNumber(roundTo(maxPen, 1e5)));
+    m.set("time_to_sleep_s", Json::makeNumber(roundTo(timeToSleepS, 1e4)));
+    m.set("wake_frames", Json::makeNumber(wakeFrames));
+    m.set("out_of_bounds", Json::makeNumber(oobTotal));
+    m.set("avoidance_overlaps", Json::makeNumber(avoidOverlapTotal));
+    m.set("all_asleep_final", Json::makeNumber(finalAsleep ? 1 : 0));
+    m.set("stable", Json::makeNumber(stable ? 1 : 0));
+    m.set("score", Json::makeNumber(roundTo(score, 1e4)));
+    m.set("wall_ms", Json::makeNumber(roundTo(wall, 1e2)));
+    return m;
+}
+
 Json evaluateConfig(const Json& config, int index, const RunOutputs* outs, Json* artifactsOut) {
     if (!config.isObject()) throw std::runtime_error("each config must be a JSON object");
     const Json* sceneJ = config.find("scene");
@@ -2135,6 +2344,7 @@ Json evaluateConfig(const Json& config, int index, const RunOutputs* outs, Json*
         else if (id == "softbody_tet") metrics = runSoftbodyTet(p, passed);
         else if (id == "cosserat_rod") metrics = runCosserat(p, passed);
         else if (id == "vrr_budget_cloth") metrics = runVrrBudgetCloth(p, passed);
+        else if (id == "theme_rigid2d") metrics = runThemeRigid2D(p, passed);
         else metrics = runStack3D(p, passed);
     } catch (...) {
         gCap = nullptr;

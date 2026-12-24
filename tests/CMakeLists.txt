@@ -79,3 +79,4 @@ endif()
 add_mphys_test(test_ocean_gerstner test_ocean_gerstner.cpp)
 
 add_mphys_test(test_rigid2d_core test_rigid2d_core.cpp)
+add_mphys_test(test_theme_rigid2d test_theme_rigid2d.cpp)

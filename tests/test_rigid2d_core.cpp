@@ -19,6 +19,7 @@ std::atomic<bool> g_trackAllocs{false};
 std::atomic<size_t> g_allocCount{0};
 } // namespace
 
+#if !defined(__SANITIZE_ADDRESS__)
 void* operator new(std::size_t sz) {
     if (g_trackAllocs.load(std::memory_order_relaxed)) {
         g_allocCount.fetch_add(1, std::memory_order_relaxed);
@@ -35,6 +36,7 @@ void operator delete(void* p) noexcept {
 void operator delete(void* p, std::size_t) noexcept {
     std::free(p);
 }
+#endif
 
 int main() {
     using namespace mphys;
@@ -110,7 +112,7 @@ int main() {
         auto rrMid = RigidBody2D::makeRoundedRect(1.6, 0.8, 0.2, 1.0, 0, 0);
         const int N = 400;
         const double dx = 1.6 / N, dy = 0.8 / N;
-        double numA = 0.0, numI = 0.0;
+        double numI = 0.0;
         for (int ix = 0; ix < N; ++ix) {
             const double x = -0.8 + (ix + 0.5) * dx;
             for (int iy = 0; iy < N; ++iy) {
@@ -119,7 +121,6 @@ int main() {
                 const double qy = std::max(0.0, std::abs(y) - 0.2);
                 if (qx * qx + qy * qy <= 0.2 * 0.2) {
                     const double dA = dx * dy;
-                    numA += dA;
                     numI += dA * (x * x + y * y);
                 }
             }

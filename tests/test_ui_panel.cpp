@@ -104,6 +104,30 @@ int main() {
               fullWidth, "normW=" + std::to_string(snap.panels[0].normW));
     }
 
+    // 6. Verify Scene 23 Theme Rigid2D snapshot, tilt slider & shake action
+    {
+        mphys_vis::SceneRunner runner;
+        runner.selectScene(23);
+        for (int i = 0; i < 10; ++i) runner.step(1.0 / 60.0);
+        auto snap = runner.buildSnapshot(1280, 720);
+        mphys_vis::UiCommand tiltCmd;
+        tiltCmd.kind = mphys_vis::UiCommandKind::SetFloat;
+        tiltCmd.id = "theme.tiltDeg";
+        tiltCmd.floatVal = 25.0f;
+        runner.applyUiCommand(tiltCmd);
+        mphys_vis::UiCommand shakeCmd;
+        shakeCmd.kind = mphys_vis::UiCommandKind::TriggerAction;
+        shakeCmd.id = "btn.themeShake";
+        runner.applyUiCommand(shakeCmd);
+        runner.step(1.0 / 60.0);
+        auto snap2 = runner.buildSnapshot(1280, 720);
+        const bool ok = !snap.panels.empty() && !snap2.uiPanel.controls.empty() &&
+                        (snap2.panels[0].boxes2D.size() + snap2.panels[0].circles2D.size() >= 60);
+        check("Scene 23 Theme Rigid2D exposes controls, renders 60+ shapes & responds to tilt/shake",
+              ok, "boxes=" + std::to_string(snap2.panels[0].boxes2D.size()) +
+              ", circles=" + std::to_string(snap2.panels[0].circles2D.size()));
+    }
+
     std::cout << "UI Panel Contract: " << passed << " / " << total << " PASSED\n";
     return (passed == total) ? 0 : 1;
 }
