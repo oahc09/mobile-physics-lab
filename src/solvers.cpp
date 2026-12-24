@@ -131,11 +131,16 @@ void solveContactVelocity(std::vector<RigidBody2D>& bodies, Contact2D& c,
     Vec2 n = c.n;
     Vec2 t = n.perp();
 
-    // Friction
+    // Friction (per-body override when >= 0, else kFriction)
+    double mu = kFriction;
+    if (A.friction >= 0.0 && B.friction >= 0.0) mu = std::sqrt(A.friction * B.friction);
+    else if (A.friction >= 0.0) mu = A.friction;
+    else if (B.friction >= 0.0) mu = B.friction;
+
     Vec2 rv = relVel(A, B, rA, rB);
     double vt = rv.dot(t);
     double dPt = -c.mt * vt;
-    double maxF = kFriction * c.Pn;
+    double maxF = mu * c.Pn;
     double newPt = clampVal(c.Pt + dPt, -maxF, maxF);
     dPt = newPt - c.Pt;
     c.Pt = newPt;
@@ -152,6 +157,9 @@ void solveContactVelocity(std::vector<RigidBody2D>& bodies, Contact2D& c,
         double ms = relax ? 1.0 : soft->massScale;
         double isc = relax ? 0.0 : soft->impulseScale;
         double bias = (relax || s > 0.0) ? 0.0 : (soft->biasRate * s);
+        if (!relax && c.restitutionBias < 0.0 && s <= 0.0) {
+            bias += c.restitutionBias;
+        }
         dPn = -ms * c.mn * (vn + bias) - isc * c.Pn;
     }
     double newPn = std::max(0.0, c.Pn + dPn);
@@ -179,7 +187,10 @@ void PGSSolver::step(std::vector<RigidBody2D>& bodies,
     }
 
     for (auto& b : bodies) {
-        if (!b.isStatic) b.vy += kGravity * dt;
+        if (!b.isStatic) {
+            b.vx += gravity_.x * dt;
+            b.vy += gravity_.y * dt;
+        }
     }
 
     for (auto& c : contacts) {
@@ -221,38 +232,303 @@ void PGSSolver::step(std::vector<RigidBody2D>& bodies,
 }
 
 // ============================================================================
-// 2. TGS Soft Step Solver
+// FlatContactCache (zero-allocation warm-start hash table after reserve)
 // ============================================================================
+uint64_t FlatContactCache::makeKey(int a, int b, uint32_t feat) {
+    return (static_cast<uint64_t>(static_cast<uint16_t>(a)) << 48) |
+           (static_cast<uint64_t>(static_cast<uint16_t>(b)) << 32) |
+           static_cast<uint64_t>(feat);
+}
+
+size_t FlatContactCache::hashKey(uint64_t k) {
+    k = (k ^ (k >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    k = (k ^ (k >> 27)) * 0x94d049bb133111ebULL;
+    return static_cast<size_t>(k ^ (k >> 31));
+}
+
+void FlatContactCache::reserve(size_t minEntries) {
+    size_t cap = 64;
+    while (cap < minEntries * 2) cap <<= 1;
+    if (cap > table_.size()) {
+        rehash(cap);
+    }
+}
+
+void FlatContactCache::rehash(size_t newCap) {
+    std::vector<Entry> next(newCap);
+    const size_t mask = newCap - 1;
+    for (const auto& e : table_) {
+        if (e.gen != gen_) continue;
+        size_t idx = hashKey(e.key) & mask;
+        while (next[idx].gen == 1) idx = (idx + 1) & mask;
+        next[idx] = {e.key, 1, e.Pn, e.Pt};
+    }
+    table_.swap(next);
+    gen_ = 1;
+}
+
+void FlatContactCache::clear() {
+    count_ = 0;
+    ++gen_;
+    if (gen_ == 0) {
+        gen_ = 1;
+        for (auto& e : table_) e.gen = 0;
+    }
+}
+
+bool FlatContactCache::find(int a, int b, uint32_t feat, double& outPn, double& outPt) const {
+    if (table_.empty() || count_ == 0) return false;
+    const uint64_t key = makeKey(a, b, feat);
+    const size_t mask = table_.size() - 1;
+    size_t idx = hashKey(key) & mask;
+    for (size_t probe = 0; probe < table_.size(); ++probe) {
+        const Entry& e = table_[idx];
+        if (e.gen != gen_) return false;
+        if (e.key == key) {
+            outPn = e.Pn;
+            outPt = e.Pt;
+            return true;
+        }
+        idx = (idx + 1) & mask;
+    }
+    return false;
+}
+
+void FlatContactCache::insert(int a, int b, uint32_t feat, double Pn, double Pt) {
+    if (table_.empty() || (count_ + 1) * 2 > table_.size()) {
+        rehash(std::max<size_t>(64, table_.size() * 2));
+    }
+    const uint64_t key = makeKey(a, b, feat);
+    const size_t mask = table_.size() - 1;
+    size_t idx = hashKey(key) & mask;
+    while (table_[idx].gen == gen_) {
+        if (table_[idx].key == key) {
+            table_[idx].Pn = Pn;
+            table_[idx].Pt = Pt;
+            return;
+        }
+        idx = (idx + 1) & mask;
+    }
+    table_[idx] = {key, gen_, Pn, Pt};
+    ++count_;
+}
+
+// ============================================================================
+// 2. TGS Soft Step Solver (Primary 2D solver: broadphase, zero-alloc, islands)
+// ============================================================================
+void TGSSolver::reserve(size_t maxBodies, size_t maxContacts) {
+    const size_t contactsCap = (maxContacts > 0) ? maxContacts : std::max<size_t>(64, maxBodies * 8);
+    broadphase_.reserve(maxBodies, contactsCap);
+    contacts_.reserve(contactsCap);
+    cachePrev_.reserve(contactsCap);
+    cacheCurr_.reserve(contactsCap);
+    ufParent_.reserve(maxBodies);
+    islandMinTimer_.reserve(maxBodies);
+    islandAllowSleep_.reserve(maxBodies);
+    islandWoken_.reserve(maxBodies);
+    pairTested_.reserve(contactsCap);
+}
+
+void TGSSolver::wakeAll(std::vector<RigidBody2D>& bodies) {
+    for (auto& b : bodies) {
+        if (!b.isStatic) {
+            b.sleeping = false;
+            b.sleepTimer = 0.0;
+        }
+    }
+}
+
+void TGSSolver::wakeBody(std::vector<RigidBody2D>& bodies, int idx) {
+    const int n = static_cast<int>(bodies.size());
+    if (idx < 0 || idx >= n) return;
+    auto& target = bodies[static_cast<size_t>(idx)];
+    if (target.isStatic) return;
+    const int isl = target.islandId;
+    target.sleeping = false;
+    target.sleepTimer = 0.0;
+    if (isl >= 0) {
+        for (auto& b : bodies) {
+            if (!b.isStatic && b.islandId == isl) {
+                b.sleeping = false;
+                b.sleepTimer = 0.0;
+            }
+        }
+    }
+}
+
+bool TGSSolver::allAsleep(const std::vector<RigidBody2D>& bodies) {
+    bool hasDynamic = false;
+    for (const auto& b : bodies) {
+        if (b.isStatic) continue;
+        hasDynamic = true;
+        if (!b.sleeping) return false;
+    }
+    return hasDynamic;
+}
+
+int TGSSolver::ufFind(int x) {
+    while (ufParent_[static_cast<size_t>(x)] != x) {
+        ufParent_[static_cast<size_t>(x)] = ufParent_[static_cast<size_t>(ufParent_[static_cast<size_t>(x)])];
+        x = ufParent_[static_cast<size_t>(x)];
+    }
+    return x;
+}
+
+void TGSSolver::ufUnite(int a, int b) {
+    const int ra = ufFind(a);
+    const int rb = ufFind(b);
+    if (ra != rb) {
+        ufParent_[static_cast<size_t>(rb)] = ra;
+    }
+}
+
 void TGSSolver::step(std::vector<RigidBody2D>& bodies,
                      std::vector<RevoluteJoint2D>& joints,
                      const std::vector<std::pair<int, int>>& ignorePairs,
                      double dt) {
-    auto contacts = generateContacts(bodies, ignorePairs);
-    for (auto& c : contacts) {
-        auto it = cache_.find({c.idxA, c.idxB, c.feat.key()});
-        if (it != cache_.end()) {
-            c.Pn = it->second.first;
-            c.Pt = it->second.second;
+    const int n = static_cast<int>(bodies.size());
+    if (n == 0 || dt <= 0.0) return;
+
+    // 1. Check gravity-change wake
+    if (sleepCfg_.enabled) {
+        if (hasPrevGravity_) {
+            const Vec2 dg = gravity_ - prevGravity_;
+            if (dg.len() > sleepCfg_.wakeGravityDelta) {
+                wakeAll(bodies);
+            }
+        }
+        prevGravity_ = gravity_;
+        hasPrevGravity_ = true;
+
+        if (allAsleep(bodies)) {
+            contacts_.clear();
+            return;
         }
     }
 
-    double h = dt / static_cast<double>(substeps_);
-    SoftParams soft = computeSoftParams(h, hertz_, zeta_);
+    auto pairIgnored = [&](int i, int j) {
+        for (const auto& p : ignorePairs) {
+            if ((p.first == i && p.second == j) || (p.first == j && p.second == i)) return true;
+        }
+        return false;
+    };
+
+    // 2. Broadphase + narrowphase contact generation (reusable storage)
+    contacts_.clear();
+    if (useBroadphase_) {
+        broadphase_.update(bodies, kContactMargin);
+        const auto& pairs = broadphase_.pairs();
+
+        if (!sleepCfg_.enabled) {
+            for (const auto& pr : pairs) {
+                if (!ignorePairs.empty() && pairIgnored(pr.a, pr.b)) continue;
+                collideBodiesInto(pr.a, bodies[static_cast<size_t>(pr.a)],
+                                  pr.b, bodies[static_cast<size_t>(pr.b)], contacts_);
+            }
+        } else {
+            pairTested_.assign(pairs.size(), 0);
+            islandWoken_.assign(static_cast<size_t>(n), 0);
+
+            bool anyWoken = true;
+            while (anyWoken) {
+                anyWoken = false;
+                for (size_t pi = 0; pi < pairs.size(); ++pi) {
+                    if (pairTested_[pi]) continue;
+                    const int i = pairs[pi].a;
+                    const int j = pairs[pi].b;
+                    const auto& A = bodies[static_cast<size_t>(i)];
+                    const auto& B = bodies[static_cast<size_t>(j)];
+                    const bool aActive = !A.isStatic && !A.sleeping;
+                    const bool bActive = !B.isStatic && !B.sleeping;
+                    if (!aActive && !bActive) continue;
+
+                    pairTested_[pi] = 1;
+                    if (!ignorePairs.empty() && pairIgnored(i, j)) continue;
+
+                    const size_t before = contacts_.size();
+                    collideBodiesInto(i, A, j, B, contacts_);
+                    if (contacts_.size() > before) {
+                        if (!A.isStatic && A.sleeping) {
+                            islandWoken_[static_cast<size_t>(i)] = 1;
+                            if (A.islandId >= 0 && A.islandId < n) {
+                                islandWoken_[static_cast<size_t>(A.islandId)] = 1;
+                            }
+                            anyWoken = true;
+                        }
+                        if (!B.isStatic && B.sleeping) {
+                            islandWoken_[static_cast<size_t>(j)] = 1;
+                            if (B.islandId >= 0 && B.islandId < n) {
+                                islandWoken_[static_cast<size_t>(B.islandId)] = 1;
+                            }
+                            anyWoken = true;
+                        }
+                    }
+                }
+
+                if (anyWoken) {
+                    for (int i = 0; i < n; ++i) {
+                        auto& b = bodies[static_cast<size_t>(i)];
+                        if (b.isStatic || !b.sleeping) continue;
+                        if (islandWoken_[static_cast<size_t>(i)] ||
+                            (b.islandId >= 0 && b.islandId < n && islandWoken_[static_cast<size_t>(b.islandId)])) {
+                            b.sleeping = false;
+                            b.sleepTimer = 0.0;
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        generateContactsInto(bodies, ignorePairs, contacts_, nullptr);
+    }
+
+    // 3. Warm-start from previous flat contact cache & compute optional restitution bias
+    for (auto& c : contacts_) {
+        double pn = 0.0, pt = 0.0;
+        if (cachePrev_.find(c.idxA, c.idxB, c.feat.key(), pn, pt)) {
+            c.Pn = pn;
+            c.Pt = pt;
+        }
+        const auto& A = bodies[static_cast<size_t>(c.idxA)];
+        const auto& B = bodies[static_cast<size_t>(c.idxB)];
+        const double e = std::max(A.restitution, B.restitution);
+        if (e > 0.0) {
+            const Vec2 rA = rotate2D(A.th, c.rA);
+            const Vec2 rB = rotate2D(B.th, c.rB);
+            const double vn = relVel(A, B, rA, rB).dot(c.n);
+            c.restitutionBias = (vn < -1.0) ? (e * vn) : 0.0;
+        } else {
+            c.restitutionBias = 0.0;
+        }
+    }
+
+    const double h = dt / static_cast<double>(substeps_);
+    const SoftParams soft = computeSoftParams(h, hertz_, zeta_);
 
     for (int s = 0; s < substeps_; ++s) {
         for (auto& b : bodies) {
-            if (!b.isStatic) b.vy += kGravity * h;
+            if (b.isStatic || (sleepCfg_.enabled && b.sleeping)) continue;
+            b.vx += gravity_.x * h;
+            b.vy += gravity_.y * h;
+            if (b.linearDamping > 0.0) {
+                const double ld = 1.0 / (1.0 + b.linearDamping * h);
+                b.vx *= ld;
+                b.vy *= ld;
+            }
+            if (b.angularDamping > 0.0) {
+                b.w /= (1.0 + b.angularDamping * h);
+            }
         }
-        for (auto& c : contacts) {
-            auto& A = bodies[c.idxA];
-            auto& B = bodies[c.idxB];
-            Vec2 rA = rotate2D(A.th, c.rA);
-            Vec2 rB = rotate2D(B.th, c.rB);
-            Vec2 n = c.n;
-            Vec2 t = n.perp();
-            c.mn = effMass(A, B, rA, rB, n);
-            c.mt = effMass(A, B, rA, rB, t);
-            applyImpulse(A, B, rA, rB, n * c.Pn + t * c.Pt);
+        for (auto& c : contacts_) {
+            auto& A = bodies[static_cast<size_t>(c.idxA)];
+            auto& B = bodies[static_cast<size_t>(c.idxB)];
+            const Vec2 rA = rotate2D(A.th, c.rA);
+            const Vec2 rB = rotate2D(B.th, c.rB);
+            const Vec2 nVec = c.n;
+            const Vec2 tVec = nVec.perp();
+            c.mn = effMass(A, B, rA, rB, nVec);
+            c.mt = effMass(A, B, rA, rB, tVec);
+            applyImpulse(A, B, rA, rB, nVec * c.Pn + tVec * c.Pt);
         }
         for (auto& j : joints) {
             computeJointMass(bodies, j);
@@ -261,15 +537,14 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
 
         for (int it = 0; it < iters_; ++it) {
             for (auto& j : joints) solveJointVelocity(bodies, j, h, &soft);
-            for (auto& c : contacts) solveContactVelocity(bodies, c, &soft, false);
+            for (auto& c : contacts_) solveContactVelocity(bodies, c, &soft, false);
         }
 
         for (auto& b : bodies) {
-            if (!b.isStatic) {
-                b.x += h * b.vx;
-                b.y += h * b.vy;
-                b.th += h * b.w;
-            }
+            if (b.isStatic || (sleepCfg_.enabled && b.sleeping)) continue;
+            b.x += h * b.vx;
+            b.y += h * b.vy;
+            b.th += h * b.w;
         }
 
         if (relax_) {
@@ -282,14 +557,81 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
                     j.lam[1] += P.y;
                     applyJointImpulse(bodies, j, P);
                 }
-                for (auto& c : contacts) solveContactVelocity(bodies, c, &soft, true);
+                for (auto& c : contacts_) solveContactVelocity(bodies, c, &soft, true);
             }
+        }
+        // Only apply impact restitution bias on the first substep
+        if (s == 0) {
+            for (auto& c : contacts_) c.restitutionBias = 0.0;
         }
     }
 
-    cache_.clear();
-    for (const auto& c : contacts) {
-        cache_[{c.idxA, c.idxB, c.feat.key()}] = {c.Pn, c.Pt};
+    // 4. Update warm-start cache (swap flat tables, zero alloc)
+    cacheCurr_.clear();
+    for (const auto& c : contacts_) {
+        cacheCurr_.insert(c.idxA, c.idxB, c.feat.key(), c.Pn, c.Pt);
+    }
+    std::swap(cachePrev_, cacheCurr_);
+
+    // 5. 2D Island sleeping evaluation
+    if (sleepCfg_.enabled) {
+        ufParent_.resize(static_cast<size_t>(n));
+        islandMinTimer_.assign(static_cast<size_t>(n), std::numeric_limits<double>::infinity());
+        islandAllowSleep_.assign(static_cast<size_t>(n), 1);
+
+        for (int i = 0; i < n; ++i) ufParent_[static_cast<size_t>(i)] = i;
+
+        for (const auto& c : contacts_) {
+            const auto& A = bodies[static_cast<size_t>(c.idxA)];
+            const auto& B = bodies[static_cast<size_t>(c.idxB)];
+            if (!A.isStatic && !B.isStatic && !A.sleeping && !B.sleeping) {
+                ufUnite(c.idxA, c.idxB);
+            }
+        }
+        for (const auto& j : joints) {
+            if (j.bodyA >= 0 && j.bodyB >= 0 &&
+                !bodies[static_cast<size_t>(j.bodyA)].isStatic &&
+                !bodies[static_cast<size_t>(j.bodyB)].isStatic &&
+                !bodies[static_cast<size_t>(j.bodyA)].sleeping &&
+                !bodies[static_cast<size_t>(j.bodyB)].sleeping) {
+                ufUnite(j.bodyA, j.bodyB);
+            }
+        }
+
+        const double linThreshSq = sleepCfg_.linearVelThreshold * sleepCfg_.linearVelThreshold;
+        const double angThreshSq = sleepCfg_.angularVelThreshold * sleepCfg_.angularVelThreshold;
+
+        for (int i = 0; i < n; ++i) {
+            auto& b = bodies[static_cast<size_t>(i)];
+            if (b.isStatic || b.sleeping) continue;
+            const double v2 = b.vx * b.vx + b.vy * b.vy;
+            const double w2 = b.w * b.w;
+            if (v2 <= linThreshSq && w2 <= angThreshSq) {
+                b.sleepTimer += dt;
+            } else {
+                b.sleepTimer = 0.0;
+            }
+            const int r = ufFind(i);
+            b.islandId = r;
+            if (!b.allowSleep) islandAllowSleep_[static_cast<size_t>(r)] = 0;
+            if (b.sleepTimer < islandMinTimer_[static_cast<size_t>(r)]) {
+                islandMinTimer_[static_cast<size_t>(r)] = b.sleepTimer;
+            }
+        }
+
+        for (int i = 0; i < n; ++i) {
+            auto& b = bodies[static_cast<size_t>(i)];
+            if (b.isStatic || b.sleeping) continue;
+            const int r = ufFind(i);
+            b.islandId = r;
+            if (islandAllowSleep_[static_cast<size_t>(r)] &&
+                islandMinTimer_[static_cast<size_t>(r)] >= sleepCfg_.timeToSleep) {
+                b.sleeping = true;
+                b.vx = 0.0;
+                b.vy = 0.0;
+                b.w = 0.0;
+            }
+        }
     }
 }
 
@@ -372,7 +714,8 @@ void XPBDSolver::step(std::vector<RigidBody2D>& bodies,
             prevY[i] = b.y;
             prevTh[i] = b.th;
             if (b.isStatic) continue;
-            b.vy += kGravity * h;
+            b.vx += gravity_.x * h;
+            b.vy += gravity_.y * h;
             b.x += h * b.vx;
             b.y += h * b.vy;
             b.th += h * b.w;
@@ -587,20 +930,24 @@ void AVBDSolver::substep(std::vector<RigidBody2D>& bodies,
     for (int i = 0; i < n; ++i) {
         auto& b = bodies[i];
         b.w = clampVal(b.w, -50.0, 50.0);
-        inertX[i] = b.x + b.vx * dt;
-        inertY[i] = b.y + b.vy * dt + (b.isStatic ? 0.0 : kGravity * dt * dt);
+        inertX[i] = b.x + b.vx * dt + (b.isStatic ? 0.0 : gravity_.x * dt * dt);
+        inertY[i] = b.y + b.vy * dt + (b.isStatic ? 0.0 : gravity_.y * dt * dt);
         inertTh[i] = b.th + b.w * dt;
 
-        double accel = (b.vy - b.pvy) / dt;
-        double aw = clampVal(accel * (kGravity > 0.0 ? 1.0 : -1.0) / std::abs(kGravity), 0.0, 1.0);
-        if (!std::isfinite(aw)) aw = 0.0;
+        const double gMag = gravity_.len();
+        double aw = 0.0;
+        if (gMag > 1e-9) {
+            const Vec2 accelVec{(b.vx - b.pvx) / dt, (b.vy - b.pvy) / dt};
+            aw = clampVal(accelVec.dot(gravity_) / (gMag * gMag), 0.0, 1.0);
+            if (!std::isfinite(aw)) aw = 0.0;
+        }
 
         b.iniX = b.x;
         b.iniY = b.y;
         b.iniTh = b.th;
         if (!b.isStatic) {
-            b.x += b.vx * dt;
-            b.y += b.vy * dt + kGravity * aw * dt * dt;
+            b.x += b.vx * dt + gravity_.x * aw * dt * dt;
+            b.y += b.vy * dt + gravity_.y * aw * dt * dt;
             b.th += b.w * dt;
         }
     }
@@ -716,7 +1063,8 @@ void AVBDSolver::substep(std::vector<RigidBody2D>& bodies,
 
         if (it == iters_ - 1) {
             for (auto& b : bodies) {
-                b.pvy = b.vy;
+                b.pvx = b.vx;
+        b.pvy = b.vy;
                 if (!b.isStatic) {
                     b.vx = (b.x - b.iniX) / dt;
                     b.vy = (b.y - b.iniY) / dt;

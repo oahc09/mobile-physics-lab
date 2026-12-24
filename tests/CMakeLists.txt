@@ -77,3 +77,5 @@ if(TARGET mphys_ext_vat)
 endif()
 
 add_mphys_test(test_ocean_gerstner test_ocean_gerstner.cpp)
+
+add_mphys_test(test_rigid2d_core test_rigid2d_core.cpp)

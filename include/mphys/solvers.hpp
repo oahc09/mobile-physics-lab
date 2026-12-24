@@ -9,6 +9,41 @@
 
 namespace mphys {
 
+// 2D island sleeping configuration (supported by primary solver TGSSolver).
+struct SleepConfig2D {
+    bool enabled = false;             // false by default so legacy benchmarks are unchanged
+    double linearVelThreshold = 0.08; // m/s
+    double angularVelThreshold = 0.12;// rad/s
+    double timeToSleep = 0.5;         // seconds below threshold before island sleeps
+    double wakeGravityDelta = 0.5;    // m/s^2 gravity change that wakes all bodies
+};
+
+// Reusable open-addressing warm-start contact cache (zero heap allocation after reserve/warm-up).
+class FlatContactCache {
+public:
+    void reserve(size_t minEntries);
+    void clear();
+    bool find(int a, int b, uint32_t feat, double& outPn, double& outPt) const;
+    void insert(int a, int b, uint32_t feat, double Pn, double Pt);
+    size_t capacity() const { return table_.size(); }
+
+private:
+    struct Entry {
+        uint64_t key = 0;
+        uint32_t gen = 0;
+        double Pn = 0.0;
+        double Pt = 0.0;
+    };
+
+    static uint64_t makeKey(int a, int b, uint32_t feat);
+    static size_t hashKey(uint64_t k);
+    void rehash(size_t newCap);
+
+    std::vector<Entry> table_;
+    size_t count_ = 0;
+    uint32_t gen_ = 1;
+};
+
 class ISolver {
 public:
     virtual ~ISolver() = default;
@@ -17,9 +52,17 @@ public:
                       std::vector<RevoluteJoint2D>& joints,
                       const std::vector<std::pair<int, int>>& ignorePairs,
                       double dt) = 0;
+
+    void setGravity(const Vec2& g) { gravity_ = g; }
+    Vec2 gravity() const { return gravity_; }
+
+protected:
+    Vec2 gravity_{0.0, kGravity};
 };
 
 // 1. PGS (Sequential Impulses + Baumgarte + Warm Start)
+// Note: Benchmark/reference solver. Supports all 2D shapes & runtime 2D gravity,
+// does NOT implement island sleeping or zero-allocation contact caching (use TGSSolver).
 class PGSSolver final : public ISolver {
 public:
     explicit PGSSolver(int iters = 8) : iters_(iters) {}
@@ -44,6 +87,9 @@ private:
 };
 
 // 2. TGS Soft Step (Box2D v3 style sub-stepped soft constraints)
+// Primary full-featured 2D solver: supports Box/Circle/RoundedRect, runtime 2D gravity,
+// Sweep-and-Prune Broadphase2D, reusable zero-allocation contact/cache buffers,
+// per-body friction/restitution/damping, and 2D island sleeping.
 class TGSSolver final : public ISolver {
 public:
     TGSSolver(int substeps = 4, int iters = 2,
@@ -52,30 +98,58 @@ public:
     std::string name() const override {
         return "TGS Soft (" + std::to_string(substeps_) + "x" + std::to_string(iters_) + ")";
     }
+
+    // Pre-allocate internal buffers so subsequent step() calls do zero heap allocations.
+    void reserve(size_t maxBodies, size_t maxContacts = 0);
+
+    void setSleepConfig(const SleepConfig2D& cfg) { sleepCfg_ = cfg; }
+    const SleepConfig2D& sleepConfig() const { return sleepCfg_; }
+
+    void setUseBroadphase(bool on) { useBroadphase_ = on; }
+    bool useBroadphase() const { return useBroadphase_; }
+
+    void wakeAll(std::vector<RigidBody2D>& bodies);
+    void wakeBody(std::vector<RigidBody2D>& bodies, int idx);
+    static bool allAsleep(const std::vector<RigidBody2D>& bodies);
+
+    size_t lastContactCount() const { return contacts_.size(); }
+
     void step(std::vector<RigidBody2D>& bodies,
               std::vector<RevoluteJoint2D>& joints,
               const std::vector<std::pair<int, int>>& ignorePairs,
               double dt) override;
 
 private:
-    struct CacheKey {
-        int a, b;
-        uint32_t feat;
-        bool operator<(const CacheKey& o) const {
-            if (a != o.a) return a < o.a;
-            if (b != o.b) return b < o.b;
-            return feat < o.feat;
-        }
-    };
+    int ufFind(int x);
+    void ufUnite(int a, int b);
+
     int substeps_;
     int iters_;
     double hertz_;
     double zeta_;
     bool relax_;
-    std::map<CacheKey, std::pair<double, double>> cache_;
+
+    bool useBroadphase_ = true;
+    SleepConfig2D sleepCfg_{};
+    Vec2 prevGravity_{0.0, kGravity};
+    bool hasPrevGravity_ = false;
+
+    Broadphase2D broadphase_;
+    std::vector<Contact2D> contacts_;
+    FlatContactCache cachePrev_;
+    FlatContactCache cacheCurr_;
+
+    // Reusable island-sleeping working buffers
+    std::vector<int> ufParent_;
+    std::vector<double> islandMinTimer_;
+    std::vector<uint8_t> islandAllowSleep_;
+    std::vector<uint8_t> islandWoken_;
+    std::vector<uint8_t> pairTested_;
 };
 
 // 3. XPBD Rigid Bodies (sub-stepped position solver + velocity-level Coulomb friction)
+// Note: Benchmark/reference solver. Supports all 2D shapes & runtime 2D gravity,
+// does NOT implement island sleeping or zero-allocation contact caching (use TGSSolver).
 class XPBDSolver final : public ISolver {
 public:
     XPBDSolver(int substeps = 8, int iters = 1)
@@ -98,6 +172,8 @@ private:
 };
 
 // 4. AVBD (Augmented Vertex Block Descent, serial Gauss-Seidel, dual beta & decay gamma)
+// Note: Benchmark/reference solver. Supports all 2D shapes & runtime 2D gravity,
+// does NOT implement island sleeping or zero-allocation contact caching (use TGSSolver).
 class AVBDSolver final : public ISolver {
 public:
     AVBDSolver(int substeps = 4, int iters = 2,
