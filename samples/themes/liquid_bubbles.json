@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "name": "liquid_bubbles",
+  "world": {
+    "width": 3.6,
+    "height": 6.4,
+    "restitution": 0.35,
+    "friction": 0.08,
+    "gravity": [0.0, 4.0],
+    "sleep": { "enabled": true, "linearThreshold": 0.1, "angularThreshold": 0.2, "timeToSleep": 0.6 }
+  },
+  "sensor": {
+    "tiltFilterAlpha": 0.25,
+    "tiltDeadZone": 0.3,
+    "gravityScale": 0.6,
+    "shakeThreshold": 10.0,
+    "shakeCooldown": 0.3,
+    "shakeImpulse": 0.5,
+    "maxShakeSpeed": 6.0
+  },
+  "avoidance": [
+    { "id": "notch", "center": [1.8, 6.25], "size": [0.9, 0.3], "cornerRadius": 0.15 }
+  ],
+  "bodies": [
+    { "id": "bubble_0", "shape": "circle", "position": [0.5, 0.6], "radius": 0.18, "density": 0.6 },
+    { "id": "bubble_1", "shape": "circle", "position": [1.1, 0.9], "radius": 0.24, "density": 0.6 },
+    { "id": "bubble_2", "shape": "circle", "position": [1.8, 0.5], "radius": 0.15, "density": 0.5 },
+    { "id": "bubble_3", "shape": "circle", "position": [2.4, 1.0], "radius": 0.28, "density": 0.7 },
+    { "id": "bubble_4", "shape": "circle", "position": [3.1, 0.7], "radius": 0.2, "density": 0.6 },
+    { "id": "bubble_5", "shape": "circle", "position": [0.8, 1.8], "radius": 0.22, "density": 0.6 },
+    { "id": "bubble_6", "shape": "circle", "position": [1.6, 2.0], "radius": 0.3, "density": 0.65 },
+    { "id": "bubble_7", "shape": "circle", "position": [2.6, 2.1], "radius": 0.17, "density": 0.5 },
+    { "id": "bubble_8", "shape": "circle", "position": [3.2, 2.6], "radius": 0.21, "density": 0.6 },
+    { "id": "bubble_9", "shape": "circle", "position": [0.4, 3.0], "radius": 0.26, "density": 0.6 },
+    { "id": "bubble_10", "shape": "circle", "position": [1.3, 3.3], "radius": 0.16, "density": 0.55 },
+    { "id": "bubble_11", "shape": "circle", "position": [2.2, 3.4], "radius": 0.25, "density": 0.6 }
+  ],
+  "springs": []
+}

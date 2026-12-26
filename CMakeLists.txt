@@ -30,6 +30,7 @@ option(MPHYS_BUILD_GYM      "Build Sim-in-the-Loop Physics Gym extension + headl
 option(MPHYS_BUILD_EXT_GLTF "Build reusable glTF/GLB extension mphys_ext_gltf" ON)
 option(MPHYS_BUILD_EXT_VAT  "Build mobile VAT baker/exporter extension mphys_ext_vat" ON)
 option(MPHYS_BUILD_EXT_ANDROID_BRIDGE "Build pure C ABI + JNI Android bridge extension" ON)
+option(MPHYS_BUILD_EXT_THEME_SCHEMA "Build declarative JSON theme schema extension" ON)
 if(DEFINED MPHYS_BUILD_VIS)
     option(MPHYS_BUILD_EXT_RENDERER "Build renderer extension (SDL3 + Dear ImGui)" ${MPHYS_BUILD_VIS})
     option(MPHYS_BUILD_SAMPLES      "Build sample scenes and physics_vis showcase" ${MPHYS_BUILD_VIS})
@@ -114,6 +115,10 @@ endif()
 
 if(MPHYS_BUILD_EXT_ANDROID_BRIDGE)
     add_subdirectory(extensions/android_bridge)
+endif()
+
+if(MPHYS_BUILD_EXT_THEME_SCHEMA)
+    add_subdirectory(extensions/theme_schema)
 endif()
 
 if(MPHYS_BUILD_EXT_RENDERER OR MPHYS_BUILD_SAMPLES)
