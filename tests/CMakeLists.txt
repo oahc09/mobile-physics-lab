@@ -91,3 +91,5 @@ if(TARGET mphys_android_bridge_c)
     endif()
     add_test(NAME test_android_bridge COMMAND test_android_bridge)
 endif()
+
+add_mphys_test(test_metaball2d       test_metaball2d.cpp)

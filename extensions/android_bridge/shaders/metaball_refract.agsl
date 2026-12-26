@@ -1,0 +1,51 @@
+// metaball_refract.agsl - Android 13+ (API 33+) RuntimeShader for metaball2d liquid refraction.
+//
+// RuntimeShader / AGSL is only available on Android 13 (API level 33) and newer.
+// On older devices fall back to drawing the bodies directly (no refraction), or use
+// the GLES 3.0 shader metaball_refract.frag on a GLSurfaceView / GL wallpaper.
+//
+// Inputs produced by mphys::MetaballField2D (row 0 = top of the screen):
+//   liquid : RGBA8 texture from packOffsetAlphaRGBA8()
+//            R,G = refraction offset encoded as o / maxEncodedOffset * 0.5 + 0.5
+//            A   = anti-aliased droplet mask
+//   normal : RGBA8 texture from packNormalRGBA8() (optional, for rim lighting)
+//            RGB = normal * 0.5 + 0.5 (image space: +x right, +y down), A = mask
+//   background : the wallpaper
+//
+// Offsets are UV fractions of the domain width/height (MetaballOffsetSpace::UV).
+
+uniform shader background;
+uniform shader liquid;
+uniform shader normalMap;
+
+uniform float2 resolution;       // output size in pixels
+uniform float2 maxOffsetUV;      // (maxEncodedOffset, maxEncodedOffset * worldWidth / worldHeight)
+uniform float glassTint;         // 0..1
+uniform float rimLight;          // 0..1
+
+half4 main(float2 fragCoord) {
+    float2 uv = fragCoord / resolution;
+    half4 m = liquid.eval(fragCoord);
+    float mask = float(m.a);
+
+    // decode offset (UV) -> pixels
+    float2 offUV = (float2(m.r, m.g) - 0.5) * 2.0 * maxOffsetUV;
+    float2 sampleCoord = fragCoord + offUV * resolution;
+
+    half4 bg = background.eval(fragCoord);
+    half4 refr = background.eval(sampleCoord);
+
+    // rim lighting from the normal map
+    half4 n = normalMap.eval(fragCoord);
+    float3 nrm = normalize(float3(n.rgb) * 2.0 - 1.0);
+    float3 L = normalize(float3(-0.45, -0.55, 0.70));
+    float diff = clamp(dot(nrm, L), 0.0, 1.0);
+    float rim = clamp(length(nrm.xy) * 1.4, 0.0, 1.0);
+    float spec = pow(clamp(dot(nrm.xy, normalize(float2(-0.6, -0.7))), 0.0, 1.0), 3.0) * rim;
+
+    float3 glass = float3(refr.rgb) * (1.0 - 0.08 * glassTint) + float3(0.10, 0.12, 0.14) * glassTint;
+    glass += rimLight * 0.6 * spec + rimLight * 0.08 * diff * rim;
+
+    float3 col = mix(float3(bg.rgb), glass, mask);
+    return half4(half3(col), 1.0);
+}
