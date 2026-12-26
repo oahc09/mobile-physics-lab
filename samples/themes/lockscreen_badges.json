@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "name": "lockscreen_badges",
+  "world": {
+    "width": 3.6,
+    "height": 6.4,
+    "restitution": 0.12,
+    "friction": 0.45,
+    "gravity": [0.0, -10.0],
+    "sleep": { "enabled": true, "linearThreshold": 0.14, "angularThreshold": 0.28, "timeToSleep": 0.35 }
+  },
+  "sensor": {
+    "tiltFilterAlpha": 0.18,
+    "tiltDeadZone": 0.45,
+    "gravityScale": 1.0,
+    "shakeThreshold": 14.0,
+    "shakeCooldown": 0.45,
+    "shakeImpulse": 0.35
+  },
+  "avoidance": [
+    { "id": "clock", "center": [1.8, 5.25], "size": [2.2, 1.0], "cornerRadius": 0.12 },
+    { "id": "widget_weather", "center": [0.85, 4.25], "size": [1.1, 0.5], "cornerRadius": 0.08 }
+  ],
+  "bodies": [
+    { "id": "badge_mail", "shape": "roundedRect", "position": [0.6, 3.4], "size": [0.5, 0.36], "cornerRadius": 0.1, "density": 1.2, "tag": 1 },
+    { "id": "badge_chat", "shape": "roundedRect", "position": [1.4, 3.6], "size": [0.56, 0.34], "cornerRadius": 0.12, "mass": 0.25, "tag": 2 },
+    { "id": "badge_music", "shape": "circle", "position": [2.2, 3.5], "radius": 0.22, "restitution": 0.25, "tag": 3 },
+    { "id": "badge_calendar", "shape": "box", "position": [2.95, 3.3], "size": [0.42, 0.42], "angle": 0.2, "tag": 4 },
+    { "id": "badge_photo", "shape": "circle", "position": [1.0, 2.6], "radius": 0.26, "density": 0.9, "tag": 5 },
+    { "id": "badge_health", "shape": "roundedRect", "position": [2.0, 2.5], "size": [0.6, 0.3], "cornerRadius": 0.15, "friction": 0.3, "tag": 6 },
+    { "id": "badge_map", "shape": "circle", "position": [2.9, 2.4], "radius": 0.2, "tag": 7 },
+    { "id": "shelf", "shape": "box", "position": [1.8, 0.12], "size": [3.2, 0.2], "static": true }
+  ],
+  "springs": [
+    { "id": "unlock_hint", "response": 0.45, "dampingRatio": 0.8, "initialPos": 0.0, "targetPos": 1.0 }
+  ]
+}
