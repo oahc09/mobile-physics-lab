@@ -61,21 +61,22 @@ int main() {
     // 2. --list registry
     {
         Json l = listScenesJson();
-        bool ok = l.find("scenes") && l.find("scenes")->items().size() == 14;
+        bool ok = l.find("scenes") && l.find("scenes")->items().size() == 15;
         if (ok) {
             for (const auto& s : l.find("scenes")->items()) {
                 ok = ok && s.find("id") && s.find("parameters") && !s.find("parameters")->items().empty() &&
                      s.find("metrics") && !s.find("metrics")->items().empty();
             }
         }
-        check("gym: --list exposes 14 scenes with parameter schemas and metrics", ok);
+        check("gym: --list exposes 15 scenes with parameter schemas and metrics", ok);
     }
 
     // 3. All 6 scenes roll out with defaults and are deterministic
     {
         const char* scenes[] = {"glider_aero", "grass_field", "vehicle_suspension", "nested_fracture", "cloth_3d", "rigid_stack_2d",
                                 "fluid_sph", "flip_3d", "mpm_2d", "softbody_tet", "cosserat_rod", "rigid_stack_3d",
-                                "vrr_budget_cloth", "theme_rigid2d"};
+                                "vrr_budget_cloth", "theme_rigid2d",
+                                "ui_spring_interrupt"};
         int ran = 0, passedDefaults = 0, deterministic = 0;
         std::string detail;
         for (const char* s : scenes) {
@@ -97,9 +98,9 @@ int main() {
             if (same) ++deterministic;
             detail += std::string(s) + "=" + (a.exitCode == 0 ? "pass" : (a.exitCode == 2 ? "fail" : "err")) + " ";
         }
-        check("gym: all 14 scenes roll out headless", ran == 14, detail);
-        check("gym: default configs of all 14 scenes pass", passedDefaults == 14, detail);
-        check("gym: rollouts are deterministic (metrics identical across runs)", deterministic == 14);
+        check("gym: all 15 scenes roll out headless", ran == 15, detail);
+        check("gym: default configs of all 15 scenes pass", passedDefaults == 15, detail);
+        check("gym: rollouts are deterministic (metrics identical across runs)", deterministic == 15);
     }
 
     // 4. Batch sweep: vehicle 480Hz passes vs 60Hz fails -> exit code 2
@@ -202,7 +203,7 @@ int main() {
             const bool expect = r.report.find("passed")->asBool() && r.report.find("score")->asNumber() < 0.5;
             if (lw->asBool() == expect && (!expect || hasWarningContaining(r.report, "low_score_warning"))) ++consistent;
         }
-        check("gym: low_score_warning / warnings present and consistent on all 14 scenes", consistent == 14 && total == 14,
+        check("gym: low_score_warning / warnings present and consistent on all 15 scenes", consistent == 15 && total == 15,
               std::to_string(consistent) + "/" + std::to_string(total));
     }
 
@@ -237,8 +238,8 @@ int main() {
                 if (first.rfind("frame,time_s", 0) == 0 && rows > 0) ++csvOk;
             }
         }
-        check("gym: --render writes valid PNG contact sheets for all 14 scenes", pngOk == 14, std::to_string(pngOk) + "/" + std::to_string(total));
-        check("gym: --csv writes per-frame trajectories (frame,time_s,...) for all 14 scenes", csvOk == 14, std::to_string(csvOk) + "/" + std::to_string(total));
+        check("gym: --render writes valid PNG contact sheets for all 15 scenes", pngOk == 15, std::to_string(pngOk) + "/" + std::to_string(total));
+        check("gym: --csv writes per-frame trajectories (frame,time_s,...) for all 15 scenes", csvOk == 15, std::to_string(csvOk) + "/" + std::to_string(total));
 
         auto badFrames = evaluateText("{\"scene\":\"mpm_2d\",\"frames\":[-1]}");
         auto badFrames2 = evaluateText("{\"scene\":\"mpm_2d\",\"frames\":\"x\"}");

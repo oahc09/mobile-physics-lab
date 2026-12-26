@@ -15,6 +15,7 @@
 #include "mphys/theme_rigid2d.hpp"
 #include "mphys/rigid3d.hpp"
 #include "mphys_ext/gym/soft_raster.hpp"
+#include "gym_capture_bridge.hpp"
 
 #include <cstdio>
 #include <fstream>
@@ -1479,7 +1480,47 @@ const SceneSpec* findSpec(const std::string& id) {
     return nullptr;
 }
 
+
 } // namespace
+
+// ---- capture bridge for scenes implemented in separate .cpp files (see gym_capture_bridge.hpp) ----
+namespace gymcap {
+using BridgePrim = CapPrim;
+bool enabled() { return gCap != nullptr; }
+bool wantSnap(int frame) { return capWantSnap(frame); }
+void bounds(double xmin, double xmax, double ymin, double ymax) { capBounds(xmin, xmax, ymin, ymax); }
+void csvHeader(const std::string& h) { capCsvHeader(h); }
+void csvRow(const std::string& row) { capCsvRow(row); }
+void pushSnap(int frame, std::vector<BridgePrim> prims, std::vector<std::string> lines) {
+    Snap sn;
+    sn.frame = frame;
+    sn.lines = std::move(lines);
+    for (auto& p : prims) {
+        Prim q;
+        q.kind = p.kind;
+        q.pts = std::move(p.pts);
+        q.color = p.color;
+        q.radius = p.radius;
+        sn.prims.push_back(std::move(q));
+    }
+    capPushSnap(std::move(sn));
+}
+BridgePrim line(double x0, double y0, double x1, double y1, RGB c) { return BridgePrim{0, {{x0, y0}, {x1, y1}}, c, 2.0}; }
+BridgePrim circle(double x, double y, double rpx, RGB c, bool outline) { return BridgePrim{outline ? 3 : 1, {{x, y}}, c, rpx}; }
+} // namespace gymcap
+
+// Parameter access for scenes implemented in separate .cpp files.
+double uiSpringGymNum(const void* params, const char* name, double def, double lo, double hi) {
+    return static_cast<const Params*>(params)->num(name, def, lo, hi);
+}
+int uiSpringGymInt(const void* params, const char* name, int def, int lo, int hi) {
+    return static_cast<const Params*>(params)->integer(name, def, lo, hi);
+}
+std::string uiSpringGymStr(const void* params, const char* name, const std::string& def, const std::vector<std::string>& choices) {
+    return static_cast<const Params*>(params)->str(name, def, choices);
+}
+Json runUiSpringInterrupt(const void* p, bool& passed);
+
 
 const std::vector<SceneSpec>& sceneRegistry() {
     static const std::vector<SceneSpec> reg = [] {
@@ -1764,6 +1805,28 @@ const std::vector<SceneSpec>& sceneRegistry() {
                 {"avoidance_overlaps", "cumulative avoidance-region overlap violations"},
                 {"all_asleep_final", "1 if all dynamic bodies are asleep at end"},
                 {"stable", "finite, zero OOB, zero avoidance overlaps, converged to sleep"},
+            };
+            r.push_back(s);
+        }
+        {
+            SceneSpec s;
+            s.id = "ui_spring_interrupt";
+            s.description = "Interruptible velocity-inheriting UI spring (mphys::UiSpring): repeated retargets, flings and a drag/release phase";
+            s.params = {
+                {"response_s", "number", "0.4", "spring response (s per undamped oscillation)", {}},
+                {"damping_ratio", "number", "0.7", "damping ratio zeta", {}},
+                {"interruptions", "integer", "10", "number of random retargets / flings", {}},
+                {"seed", "integer", "7", "random seed", {}},
+                {"cadence", "string", "60hz", "frame cadence", {"30hz", "60hz", "120hz", "vrr"}},
+                {"duration_s", "number", "6.0", "simulated duration (s)", {}},
+            };
+            s.metrics = {
+                {"interruptions", "retargets / flings applied"},
+                {"max_interrupt_position_jump_px", "largest position change at the instant of an interruption (px)"},
+                {"max_retarget_velocity_jump_px_s", "largest velocity change at a pure retarget (px/s)"},
+                {"settle_time_after_last_event_s", "time from the last interruption / release until settled (s)"},
+                {"final_settled", "spring settled at the end (host can stop requesting frames)"},
+                {"stable", "finite throughout"},
             };
             r.push_back(s);
         }
@@ -2314,6 +2377,7 @@ Json evaluateConfig(const Json& config, int index, const RunOutputs* outs, Json*
         else if (id == "softbody_tet") { dur = getNum("duration_s", 2.0); }
         else if (id == "cosserat_rod") { dur = getNum("duration_s", 3.0); }
         else if (id == "vrr_budget_cloth") { dur = getNum("duration_s", 2.0); }
+        else if (id == "ui_spring_interrupt") { dur = getNum("duration_s", 6.0); }
         else { dur = getNum("duration_s", 4.0); }
         cap.totalFrames = frameCount(dur, dt);
         if (!cap.frames.empty()) {
@@ -2345,6 +2409,7 @@ Json evaluateConfig(const Json& config, int index, const RunOutputs* outs, Json*
         else if (id == "cosserat_rod") metrics = runCosserat(p, passed);
         else if (id == "vrr_budget_cloth") metrics = runVrrBudgetCloth(p, passed);
         else if (id == "theme_rigid2d") metrics = runThemeRigid2D(p, passed);
+        else if (id == "ui_spring_interrupt") metrics = runUiSpringInterrupt(&p, passed);
         else metrics = runStack3D(p, passed);
     } catch (...) {
         gCap = nullptr;

@@ -1,0 +1,1 @@
+[{"scene":"ui_spring_interrupt"},{"scene":"ui_spring_interrupt","params":{"cadence":"vrr","damping_ratio":0.35}},{"scene":"ui_spring_interrupt","params":{"cadence":"30hz","damping_ratio":1.2}}]

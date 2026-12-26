@@ -73,6 +73,7 @@ add_library(mphys STATIC
     src/sdf_scene.cpp
     src/ocean_gerstner.cpp
     src/theme_rigid2d.cpp
+    src/ui_spring.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
 
