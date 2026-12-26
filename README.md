@@ -1,7 +1,7 @@
 # Mobile Physics Simulation Theory Verification (C++17)
 
 面向移动端物理仿真的 **零第三方依赖 C++17 完整理论验证、ARM NEON SIMD 向量化、2D/3D 柔体流体与解耦 SDL3 可视化工程**。  
-工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**22 套独立 `ctest` 测试、`physics_verify` 87 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
+工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**31 套独立 `ctest` 测试、`physics_verify` 87 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
 
 ## 全书算法 100% 覆盖对照表
 
@@ -9,7 +9,7 @@
 | --- | --- | --- | --- | --- |
 | 第 2 章 | 显式欧拉 / 辛欧拉 / 隐式后向欧拉 | `integrators.hpp/.cpp` | `test_integrators` (6/6) | — |
 | 第 3 章 | 2D/3D 刚体、四元数、PGS / TGS / XPBD / AVBD | `rigid_body.hpp/.cpp`, `solvers.hpp/.cpp`, `rigid3d.hpp/.cpp` | `test_solvers` (7/7), `test_3d` (9/9) | Scene 1, 2, 4 |
-| 互动主题 A1–A2 | 2D 混合形状（Box/Circle/RoundedRect）、动态重力、2D 岛屿休眠、零分配 1D SAP 宽相与互动主题刚体世界（倾斜/摇晃/拖甩/避让） | `rigid_body.hpp/.cpp`, `solvers.hpp/.cpp`, `theme_rigid2d.hpp/.cpp` | `test_rigid2d_core` (6/6), `test_theme_rigid2d` (4/4), `test_physics_gym` (20/20) | Scene 23 (`theme_rigid2d`)
+| 互动主题 A1–A2 | 2D 混合形状（Box/Circle/RoundedRect）、动态重力、2D 岛屿休眠、零分配 1D SAP 宽相与互动主题刚体世界（倾斜/摇晃/拖甩/避让） | `rigid_body.hpp/.cpp`, `solvers.hpp/.cpp`, `theme_rigid2d.hpp/.cpp` | `test_rigid2d_core` (6/6), `test_theme_rigid2d` (4/4), `test_physics_gym` (20/20) | Scene 23 (`theme_rigid2d`) |
 | 第 4.1 节 | 宽相：Dynamic BVH (SAH)、Sweep-and-Prune、Spatial Hash | `broadphase.hpp/.cpp` | `test_broadphase_sched` (8/8) | Scene 6 |
 | 第 4.2–4.3 节 | 2D/3D GJK+EPA、SAT、3D CCD (Conservative Advancement)、Box-Box Sutherland-Hodgman 4 点裁剪 | `collision.hpp/.cpp`, `collision3d.hpp/.cpp` | `test_collision` (8/8), `test_broadphase_sched` | Scene 6 |
 | 第 5.1 & 5.5 节 | 2D/3D 布料 XPBD + LRA + 胶囊体代理 + 空间哈希自碰撞 | `cloth.hpp/.cpp`, `cloth3d.hpp/.cpp` | `test_cloth` (4/4), `test_3d`, `test_softbody_cosserat` | Scene 3, 5 |
@@ -131,11 +131,11 @@ mobile-physics-cpp/
 │   ├── simd_neon.hpp                  # [Ch7-8] SoA + ARM64 NEON 4-wide 批量内核
 │   ├── scheduling.hpp                 # [Ch9] Island Builder、整岛休眠、C++17 JobPool
 │   ├── test_framework.hpp             # 零依赖 PASS/FAIL 断言与格式化工具
-│   └── verify_suites*.hpp             # 全部 15 套理论验证（83 项断言）
+│   └── verify_suites*.hpp             # 全部 15 套理论验证（87 项断言）
 ├── src/                               # 1. 核心静态库 libmphys.a 实现 + physics_verify 入口（100% 零第三方依赖）
 ├── extensions/                        # 2. 可复用扩展库（不含任何具体业务 Demo 场景）
 │   ├── vat/                           #    target mphys_ext_vat（MPHYS_BUILD_EXT_VAT）：移动端 VAT 顶点动画贴图烘焙与 BMP/JSON 导出
-│   ├── gym/                           #    target mphys_ext_gym（MPHYS_BUILD_GYM）：零依赖 json_lite + 软件光栅/PNG 接触表 + Sim-in-the-Loop 无头评估引擎（12 场景）
+│   ├── gym/                           #    target mphys_ext_gym（MPHYS_BUILD_GYM）：零依赖 json_lite + 软件光栅/PNG 接触表 + Sim-in-the-Loop 无头评估引擎（16 场景）
 │   ├── gltf/                          #    target mphys_ext_gltf（别名 mphys::ext_gltf）：.glb/.gltf + PNG 纹理导入、平滑法线重算、四面体笼重心坐标绑定
 │   │   ├── CMakeLists.txt             #    仅此处私有 SYSTEM 包含 third_party/cgltf.h 与 stb_image.h
 │   │   ├── include/mphys_ext/gltf/    #    gltf_loader.hpp / mesh_binding.hpp
@@ -151,7 +151,7 @@ mobile-physics-cpp/
 │   │   └── src/                       #    scene_runner.cpp（自动定位 assets/models/）
 │   ├── physics_gym/                   #    physics_gym 无头 JSON 评估 CLI（零 SDL3/ImGui，含 configs/ 示例配置）
 │   └── showcase/main.cpp              #    physics_vis 展示程序入口（组装 sample scenes + SDL3/ImGui 后端）
-├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，20 套，含 test_ocean_gerstner、test_sdf_scene、test_curve_vat、test_timestep_budget、test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
+├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，31 套，含 test_ocean_gerstner、test_sdf_scene、test_curve_vat、test_timestep_budget、test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
 ├── assets/models/                     # 5. 纯静态资源：23 个标准 glTF 2.0 .glb（内嵌 256×256 PNG 纹理、UV、法线），不放源码
 ├── tools/generate_glb_assets.py       # 6. 可复现生成全部 23 个标准 .glb 资产的 Python 脚本（纯 Python，无第三方依赖）
 

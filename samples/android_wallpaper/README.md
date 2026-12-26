@@ -10,7 +10,8 @@ Minimal Android `WallpaperService` demo rendering the A2 `theme_rigid2d` scene (
 
 ## Build Native `.so` Directly with NDK (arm64-v8a)
 ```bash
-cmake -S /workspace/mobile-physics-cpp -B build-android-bridge \
+# run from the repository root
+cmake -S . -B build-android-bridge \
   -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
   -DCMAKE_BUILD_TYPE=Release \
