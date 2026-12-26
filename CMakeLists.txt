@@ -72,6 +72,7 @@ add_library(mphys STATIC
     src/spring_chain.cpp
     src/sdf_scene.cpp
     src/ocean_gerstner.cpp
+    src/ui_spring.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
 

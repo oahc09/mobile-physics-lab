@@ -77,3 +77,4 @@ if(TARGET mphys_ext_vat)
 endif()
 
 add_mphys_test(test_ocean_gerstner test_ocean_gerstner.cpp)
+add_mphys_test(test_ui_spring        test_ui_spring.cpp)
