@@ -61,14 +61,14 @@ int main() {
     // 2. --list registry
     {
         Json l = listScenesJson();
-        bool ok = l.find("scenes") && l.find("scenes")->items().size() == 15;
+        bool ok = l.find("scenes") && l.find("scenes")->items().size() == 16;
         if (ok) {
             for (const auto& s : l.find("scenes")->items()) {
                 ok = ok && s.find("id") && s.find("parameters") && !s.find("parameters")->items().empty() &&
                      s.find("metrics") && !s.find("metrics")->items().empty();
             }
         }
-        check("gym: --list exposes 15 scenes with parameter schemas and metrics", ok);
+        check("gym: --list exposes 16 scenes with parameter schemas and metrics", ok);
     }
 
     // 3. All 6 scenes roll out with defaults and are deterministic
@@ -98,9 +98,9 @@ int main() {
             if (same) ++deterministic;
             detail += std::string(s) + "=" + (a.exitCode == 0 ? "pass" : (a.exitCode == 2 ? "fail" : "err")) + " ";
         }
-        check("gym: all 15 scenes roll out headless", ran == 15, detail);
-        check("gym: default configs of all 15 scenes pass", passedDefaults == 15, detail);
-        check("gym: rollouts are deterministic (metrics identical across runs)", deterministic == 15);
+        check("gym: all 16 scenes roll out headless", ran == 16, detail);
+        check("gym: default configs of all 16 scenes pass", passedDefaults == 16, detail);
+        check("gym: rollouts are deterministic (metrics identical across runs)", deterministic == 16);
     }
 
     // 4. Batch sweep: vehicle 480Hz passes vs 60Hz fails -> exit code 2
@@ -203,7 +203,7 @@ int main() {
             const bool expect = r.report.find("passed")->asBool() && r.report.find("score")->asNumber() < 0.5;
             if (lw->asBool() == expect && (!expect || hasWarningContaining(r.report, "low_score_warning"))) ++consistent;
         }
-        check("gym: low_score_warning / warnings present and consistent on all 15 scenes", consistent == 15 && total == 15,
+        check("gym: low_score_warning / warnings present and consistent on all 16 scenes", consistent == 16 && total == 16,
               std::to_string(consistent) + "/" + std::to_string(total));
     }
 
@@ -238,8 +238,8 @@ int main() {
                 if (first.rfind("frame,time_s", 0) == 0 && rows > 0) ++csvOk;
             }
         }
-        check("gym: --render writes valid PNG contact sheets for all 15 scenes", pngOk == 15, std::to_string(pngOk) + "/" + std::to_string(total));
-        check("gym: --csv writes per-frame trajectories (frame,time_s,...) for all 15 scenes", csvOk == 15, std::to_string(csvOk) + "/" + std::to_string(total));
+        check("gym: --render writes valid PNG contact sheets for all 16 scenes", pngOk == 16, std::to_string(pngOk) + "/" + std::to_string(total));
+        check("gym: --csv writes per-frame trajectories (frame,time_s,...) for all 16 scenes", csvOk == 16, std::to_string(csvOk) + "/" + std::to_string(total));
 
         auto badFrames = evaluateText("{\"scene\":\"mpm_2d\",\"frames\":[-1]}");
         auto badFrames2 = evaluateText("{\"scene\":\"mpm_2d\",\"frames\":\"x\"}");
