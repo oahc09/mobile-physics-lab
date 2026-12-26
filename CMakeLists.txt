@@ -80,6 +80,7 @@ add_library(mphys STATIC
     src/ui_spring.cpp
     src/physics_events.cpp
     src/metaball2d.cpp
+    src/theme_3d.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
 set_target_properties(mphys PROPERTIES POSITION_INDEPENDENT_CODE ON)
