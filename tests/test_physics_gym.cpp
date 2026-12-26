@@ -76,7 +76,7 @@ int main() {
         const char* scenes[] = {"glider_aero", "grass_field", "vehicle_suspension", "nested_fracture", "cloth_3d", "rigid_stack_2d",
                                 "fluid_sph", "flip_3d", "mpm_2d", "softbody_tet", "cosserat_rod", "rigid_stack_3d",
                                 "vrr_budget_cloth", "theme_rigid2d",
-                                "ui_spring_interrupt"};
+                                "ui_spring_interrupt", "cloth_scarf"};
         int ran = 0, passedDefaults = 0, deterministic = 0;
         std::string detail;
         for (const char* s : scenes) {

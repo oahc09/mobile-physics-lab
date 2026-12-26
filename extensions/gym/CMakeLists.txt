@@ -3,6 +3,7 @@
 add_library(mphys_ext_gym STATIC
     src/json_lite.cpp
     src/physics_gym.cpp
+    src/gym_cloth_scarf.cpp
     src/soft_raster.cpp
     src/gym_ui_spring.cpp
 )

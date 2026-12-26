@@ -16,6 +16,7 @@
 #include "mphys/rigid3d.hpp"
 #include "mphys_ext/gym/soft_raster.hpp"
 #include "gym_capture_bridge.hpp"
+#include "gym_cloth_scarf.hpp"
 
 #include <cstdio>
 #include <fstream>
@@ -108,6 +109,27 @@ std::vector<std::pair<double, double>> boxCorners2D(double cx, double cy, double
 }
 
 void capPushSnap(Snap sn) { if (gCap) gCap->snaps.push_back(std::move(sn)); }
+
+struct GymSinkImpl final : GymCaptureSink {
+    bool wantsSnapshot(int frame) const override { return capWantSnap(frame); }
+    void setBounds(double xmin, double xmax, double ymin, double ymax) override { capBounds(xmin, xmax, ymin, ymax); }
+    void setCsvHeader(const std::string& header) override { capCsvHeader(header); }
+    void addCsvRow(const std::string& row) override { capCsvRow(row); }
+    void addSnapshot(GymDrawSnap snap) override {
+        Snap sn;
+        sn.frame = snap.frame;
+        sn.lines = std::move(snap.lines);
+        for (auto& p : snap.prims) {
+            Prim q;
+            q.kind = p.kind;
+            q.pts = std::move(p.pts);
+            q.color = p.color;
+            q.radius = p.radius;
+            sn.prims.push_back(std::move(q));
+        }
+        capPushSnap(std::move(sn));
+    }
+};
 
 // Simple orthographic projection for 3D views (fixed camera).
 struct View3D {
@@ -1830,6 +1852,27 @@ const std::vector<SceneSpec>& sceneRegistry() {
             };
             r.push_back(s);
         }
+        {
+            SceneSpec s;
+            s.id = "cloth_scarf";
+            s.description = "Scarf carried by spatiotemporal wind over a horizontal bar, then snagged by a pair of horn colliders (horns=0 is the control)";
+            s.params = {
+                {"duration_s", "number", "8.0", "total simulated duration (s)", {}},
+                {"wind", "number", "6.0", "base wind speed along +x (m/s)", {}},
+                {"friction", "number", "0.8", "collider friction coefficient", {}},
+                {"horns", "integer", "1", "1 = horn colliders present, 0 = control without horns", {}},
+                {"bar", "integer", "1", "1 = horizontal bar present", {}},
+            };
+            s.metrics = {
+                {"min_clearance_m", "minimum vertex clearance to bar/horns (negative = penetration)"},
+                {"max_stretch_pct", "maximum cloth edge stretch (%)"},
+                {"crossed_bar_above", "scarf passed the bar x with its lowest point above the bar"},
+                {"snagged", "1 if the scarf stays on the horns at the end"},
+                {"escaped", "1 if the scarf fell away (com y < -2)"},
+                {"final_com_y", "final centre-of-mass height (m)"},
+            };
+            r.push_back(s);
+        }
         return r;
     }();
     return reg;
@@ -2370,6 +2413,7 @@ Json evaluateConfig(const Json& config, int index, const RunOutputs* outs, Json*
         else if (id == "vehicle_suspension") { dur = getNum("duration_s", 2.5); }
         else if (id == "nested_fracture") { dur = getNum("duration_s", 5.0); }
         else if (id == "cloth_3d") { dur = getNum("duration_s", 3.0); }
+        else if (id == "cloth_scarf") { dur = getNum("duration_s", 8.0); }
         else if (id == "rigid_stack_2d") { dur = getNum("duration_s", 3.0); }
         else if (id == "fluid_sph") { dur = getNum("duration_s", 3.0); dt = getNum("dt", 1.0 / 120.0); }
         else if (id == "flip_3d") { dur = getNum("duration_s", 1.0); }
@@ -2410,6 +2454,10 @@ Json evaluateConfig(const Json& config, int index, const RunOutputs* outs, Json*
         else if (id == "vrr_budget_cloth") metrics = runVrrBudgetCloth(p, passed);
         else if (id == "theme_rigid2d") metrics = runThemeRigid2D(p, passed);
         else if (id == "ui_spring_interrupt") metrics = runUiSpringInterrupt(&p, passed);
+        else if (id == "cloth_scarf") {
+            GymSinkImpl sink;
+            metrics = runClothScarfGym(parseClothScarfParams(p.obj), (cap.render || cap.csv) ? &sink : nullptr, passed);
+        }
         else metrics = runStack3D(p, passed);
     } catch (...) {
         gCap = nullptr;

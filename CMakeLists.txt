@@ -30,6 +30,7 @@ option(MPHYS_BUILD_GYM      "Build Sim-in-the-Loop Physics Gym extension + headl
 option(MPHYS_BUILD_EXT_GLTF "Build reusable glTF/GLB extension mphys_ext_gltf" ON)
 option(MPHYS_BUILD_EXT_VAT  "Build mobile VAT baker/exporter extension mphys_ext_vat" ON)
 option(MPHYS_BUILD_EXT_ANDROID_BRIDGE "Build pure C ABI + JNI Android bridge extension" ON)
+option(MPHYS_BUILD_CLOTH_VAT_TOOL "Build offline dense cloth VAT baker CLI" ON)
 if(DEFINED MPHYS_BUILD_VIS)
     option(MPHYS_BUILD_EXT_RENDERER "Build renderer extension (SDL3 + Dear ImGui)" ${MPHYS_BUILD_VIS})
     option(MPHYS_BUILD_SAMPLES      "Build sample scenes and physics_vis showcase" ${MPHYS_BUILD_VIS})
@@ -54,6 +55,7 @@ add_library(mphys STATIC
     src/collision3d.cpp
     src/rigid3d.cpp
     src/cloth3d.cpp
+    src/cloth3d_ext.cpp
     src/broadphase.cpp
     src/scheduling.cpp
     src/softbody.cpp

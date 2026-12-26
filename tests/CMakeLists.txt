@@ -95,3 +95,22 @@ endif()
 add_mphys_test(test_breakable_joints test_breakable_joints.cpp)
 
 add_mphys_test(test_physics_events test_physics_events.cpp)
+
+if(TARGET mphys_ext_gym)
+    add_executable(test_cloth_scarf test_cloth_scarf.cpp)
+    target_link_libraries(test_cloth_scarf PRIVATE mphys_ext_gym mphys)
+    if(NOT MSVC)
+        target_compile_options(test_cloth_scarf PRIVATE -O2 -Wall -Wextra)
+    endif()
+    add_test(NAME test_cloth_scarf COMMAND test_cloth_scarf)
+endif()
+
+# B3 dense cloth 16-bit VAT + 3-tier LOD
+if(TARGET mphys_ext_vat)
+    add_executable(test_cloth_vat_tiers test_cloth_vat_tiers.cpp)
+    target_link_libraries(test_cloth_vat_tiers PRIVATE mphys_ext_vat mphys)
+    if(NOT MSVC)
+        target_compile_options(test_cloth_vat_tiers PRIVATE -O2 -Wall -Wextra)
+    endif()
+    add_test(NAME test_cloth_vat_tiers COMMAND test_cloth_vat_tiers)
+endif()
