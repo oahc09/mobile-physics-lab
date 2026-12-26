@@ -1,0 +1,46 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.mphys.wallpaper'
+    compileSdk 30
+
+    defaultConfig {
+        applicationId "com.mphys.wallpaper"
+        minSdk 26
+        targetSdk 30
+        versionCode 1
+        versionName "1.0"
+
+        externalNativeBuild {
+            cmake {
+                arguments "-DMPHYS_BUILD_TESTS=OFF",
+                          "-DMPHYS_BUILD_GYM=OFF",
+                          "-DMPHYS_BUILD_EXT_GLTF=OFF",
+                          "-DMPHYS_BUILD_EXT_VAT=OFF",
+                          "-DMPHYS_BUILD_EXT_RENDERER=OFF",
+                          "-DMPHYS_BUILD_SAMPLES=OFF",
+                          "-DMPHYS_BUILD_EXT_ANDROID_BRIDGE=ON"
+                abiFilters "arm64-v8a", "x86_64"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "../../../CMakeLists.txt"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+}

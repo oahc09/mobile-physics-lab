@@ -29,6 +29,7 @@ option(MPHYS_BUILD_TESTS    "Build automated tests" ON)
 option(MPHYS_BUILD_GYM      "Build Sim-in-the-Loop Physics Gym extension + headless JSON CLI" ON)
 option(MPHYS_BUILD_EXT_GLTF "Build reusable glTF/GLB extension mphys_ext_gltf" ON)
 option(MPHYS_BUILD_EXT_VAT  "Build mobile VAT baker/exporter extension mphys_ext_vat" ON)
+option(MPHYS_BUILD_EXT_ANDROID_BRIDGE "Build pure C ABI + JNI Android bridge extension" ON)
 if(DEFINED MPHYS_BUILD_VIS)
     option(MPHYS_BUILD_EXT_RENDERER "Build renderer extension (SDL3 + Dear ImGui)" ${MPHYS_BUILD_VIS})
     option(MPHYS_BUILD_SAMPLES      "Build sample scenes and physics_vis showcase" ${MPHYS_BUILD_VIS})
@@ -76,6 +77,7 @@ add_library(mphys STATIC
     src/ui_spring.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
+set_target_properties(mphys PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 target_include_directories(mphys PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -108,6 +110,10 @@ endif()
 
 if(MPHYS_BUILD_GYM)
     add_subdirectory(extensions/gym)
+endif()
+
+if(MPHYS_BUILD_EXT_ANDROID_BRIDGE)
+    add_subdirectory(extensions/android_bridge)
 endif()
 
 if(MPHYS_BUILD_EXT_RENDERER OR MPHYS_BUILD_SAMPLES)

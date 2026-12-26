@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mphys Interactive Wallpaper</string>
+    <string name="wallpaper_label">Mphys 2D Theme Physics</string>
+    <string name="wallpaper_description">Interactive 2D rigid-body + UI spring wallpaper with 0Hz sleep</string>
+</resources>
