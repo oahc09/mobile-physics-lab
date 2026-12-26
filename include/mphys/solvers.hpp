@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mphys/rigid_body.hpp"
+#include "mphys/physics_events.hpp"
 #include <cstdint>
 #include <map>
 #include <string>
@@ -56,8 +57,15 @@ public:
     void setGravity(const Vec2& g) { gravity_ = g; }
     Vec2 gravity() const { return gravity_; }
 
+    // Optional physics event sink (B5). nullptr (default) = no events, no overhead.
+    // JointBreak events are emitted by every solver; ContactBegin and sleep/wake
+    // events are emitted by TGSSolver (the primary 2D solver).
+    void setEventBuffer(PhysicsEventBuffer* sink) { events_ = sink; }
+    PhysicsEventBuffer* eventBuffer() const { return events_; }
+
 protected:
     Vec2 gravity_{0.0, kGravity};
+    PhysicsEventBuffer* events_ = nullptr;
 };
 
 // 1. PGS (Sequential Impulses + Baumgarte + Warm Start)

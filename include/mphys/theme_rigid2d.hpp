@@ -2,6 +2,7 @@
 
 #include "mphys/rigid_body.hpp"
 #include "mphys/solvers.hpp"
+#include "mphys/physics_events.hpp"
 #include <cstdint>
 #include <vector>
 
@@ -145,6 +146,12 @@ public:
 
     // Advance simulation by dt seconds (zero heap allocation after warm-up).
     void step(double dt);
+
+    // Optional physics event sink (B5), forwarded to the internal TGS solver.
+    // nullptr (default) leaves behavior unchanged. Body ids in events are raw
+    // body indices (walls occupy 0..3), not dynamic ids.
+    void setEventBuffer(PhysicsEventBuffer* sink) { solver_.setEventBuffer(sink); }
+    PhysicsEventBuffer* eventBuffer() const { return solver_.eventBuffer(); }
 
     // Diagnostics (zero allocation)
     ThemeStepStats computeStats() const;

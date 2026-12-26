@@ -83,3 +83,5 @@ add_mphys_test(test_theme_rigid2d test_theme_rigid2d.cpp)
 add_mphys_test(test_ui_spring        test_ui_spring.cpp)
 
 add_mphys_test(test_breakable_joints test_breakable_joints.cpp)
+
+add_mphys_test(test_physics_events test_physics_events.cpp)

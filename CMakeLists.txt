@@ -74,6 +74,7 @@ add_library(mphys STATIC
     src/ocean_gerstner.cpp
     src/theme_rigid2d.cpp
     src/ui_spring.cpp
+    src/physics_events.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
 
