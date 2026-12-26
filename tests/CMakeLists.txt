@@ -91,3 +91,7 @@ if(TARGET mphys_android_bridge_c)
     endif()
     add_test(NAME test_android_bridge COMMAND test_android_bridge)
 endif()
+
+add_mphys_test(test_breakable_joints test_breakable_joints.cpp)
+
+add_mphys_test(test_physics_events test_physics_events.cpp)

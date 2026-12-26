@@ -98,6 +98,25 @@ struct RevoluteJoint2D {
     double C0[2] = {0.0, 0.0};
     bool avbdInit = false;
 
+    // Breakable-joint settings. Defaults keep the joint unbreakable, so legacy
+    // scenes and solvers behave exactly as before.
+    bool breakable = false;
+    double breakForce = 0.0;       // Newtons; breaking is active only if breakable && breakForce > 0
+    int breakStepsRequired = 1;    // consecutive steps with lastForce > breakForce before breaking (<1 treated as 1)
+
+    // Breakable-joint runtime state (written by the solvers each step).
+    bool broken = false;           // once true the joint is skipped by every solver until reset by the user
+    double lastForce = 0.0;        // reaction force magnitude of the last step, Newtons (peak over substeps)
+    Vec2 lastForceVec{0.0, 0.0};   // reaction force vector applied to bodyA (world anchor: force on the world), Newtons
+    int breakOverSteps = 0;        // current count of consecutive overloaded steps
+
+    bool breakEnabled() const { return breakable && breakForce > 0.0 && !broken; }
+
+    // Raw (unclamped) load ratio lastForce / breakForce; may exceed 1 on the step a joint breaks.
+    // Returns 0 when breakForce <= 0 (no threshold configured). For color mapping use
+    // clamp(stressRatio(), 0, 1).
+    double stressRatio() const { return breakForce > 0.0 ? lastForce / breakForce : 0.0; }
+
     void anchors(const std::vector<RigidBody2D>& bodies,
                  Vec2& pA, Vec2& pB, Vec2& rAw, Vec2& rBw) const;
     Vec2 error(const std::vector<RigidBody2D>& bodies) const;
