@@ -75,6 +75,7 @@ add_library(mphys STATIC
     src/ocean_gerstner.cpp
     src/theme_rigid2d.cpp
     src/ui_spring.cpp
+    src/theme_3d.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
 set_target_properties(mphys PROPERTIES POSITION_INDEPENDENT_CODE ON)
