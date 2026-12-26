@@ -81,3 +81,5 @@ add_mphys_test(test_ocean_gerstner test_ocean_gerstner.cpp)
 add_mphys_test(test_rigid2d_core test_rigid2d_core.cpp)
 add_mphys_test(test_theme_rigid2d test_theme_rigid2d.cpp)
 add_mphys_test(test_ui_spring        test_ui_spring.cpp)
+
+add_mphys_test(test_breakable_joints test_breakable_joints.cpp)

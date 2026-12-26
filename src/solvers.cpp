@@ -168,6 +168,74 @@ void solveContactVelocity(std::vector<RigidBody2D>& bodies, Contact2D& c,
     applyImpulse(A, B, rA, rB, n * dPn);
 }
 
+
+// ---------------------------------------------------------------------------
+// Breakable joints: reaction-force bookkeeping.
+//
+// Every solver stores a different internal multiplier for a joint. They are
+// converted to a physical reaction force (Newtons = mass * acceleration):
+//   PGS / TGS : lam is the impulse applied during the (sub)step  -> F = lam / h
+//   XPBD      : xl is the accumulated position multiplier        -> F = xl / h^2
+//   AVBD      : al is the augmented dual force                   -> F = al
+// where h is the (sub)step length. For sub-stepped solvers the reported
+// lastForce is the peak magnitude over the substeps of the step.
+// ---------------------------------------------------------------------------
+void beginJointForceStep(std::vector<RevoluteJoint2D>& joints) {
+    for (auto& j : joints) {
+        j.lastForce = 0.0;
+        j.lastForceVec = {0.0, 0.0};
+    }
+}
+
+void accumulateJointForce(RevoluteJoint2D& j, double fx, double fy) {
+    const double mag = std::hypot(fx, fy);
+    if (!std::isfinite(mag)) return;
+    if (mag >= j.lastForce) {
+        j.lastForce = mag;
+        j.lastForceVec = {fx, fy};
+    }
+}
+
+void wakeJointBodies(std::vector<RigidBody2D>& bodies, const RevoluteJoint2D& j) {
+    const int n = static_cast<int>(bodies.size());
+    for (int idx : {j.bodyA, j.bodyB}) {
+        if (idx < 0 || idx >= n) continue;
+        auto& b = bodies[static_cast<size_t>(idx)];
+        if (b.isStatic) continue;
+        b.sleeping = false;
+        b.sleepTimer = 0.0;
+    }
+}
+
+// Evaluated once per step after the solve. Breaking only flips flags and clears
+// the solver caches; body velocities are never touched, so no impulse is added.
+void finishJointForceStep(std::vector<RigidBody2D>& bodies, std::vector<RevoluteJoint2D>& joints) {
+    for (auto& j : joints) {
+        if (j.broken) {
+            j.lastForce = 0.0;
+            j.lastForceVec = {0.0, 0.0};
+            continue;
+        }
+        if (!j.breakable || !(j.breakForce > 0.0)) {
+            j.breakOverSteps = 0;
+            continue;
+        }
+        if (j.lastForce > j.breakForce) {
+            ++j.breakOverSteps;
+            const int need = std::max(1, j.breakStepsRequired);
+            if (j.breakOverSteps >= need) {
+                j.broken = true;
+                j.lam[0] = j.lam[1] = 0.0;
+                j.xl[0] = j.xl[1] = 0.0;
+                j.al[0] = j.al[1] = 0.0;
+                wakeJointBodies(bodies, j);
+            }
+        } else {
+            j.breakOverSteps = 0;
+        }
+    }
+}
+
 } // namespace
 
 // ============================================================================
@@ -207,15 +275,27 @@ void PGSSolver::step(std::vector<RigidBody2D>& bodies,
         applyImpulse(A, B, rA, rB, n * c.Pn + t * c.Pt);
     }
 
+    beginJointForceStep(joints);
     for (auto& j : joints) {
+        if (j.broken) continue;
         computeJointMass(bodies, j);
         applyJointImpulse(bodies, j, {j.lam[0], j.lam[1]});
     }
 
     for (int it = 0; it < iters_; ++it) {
-        for (auto& j : joints) solveJointVelocity(bodies, j, dt, nullptr);
+        for (auto& j : joints) {
+            if (j.broken) continue;
+            solveJointVelocity(bodies, j, dt, nullptr);
+        }
         for (auto& c : contacts) solveContactVelocity(bodies, c, nullptr);
     }
+
+    if (dt > 0.0) {
+        for (auto& j : joints) {
+            if (!j.broken) accumulateJointForce(j, j.lam[0] / dt, j.lam[1] / dt);
+        }
+    }
+    finishJointForceStep(bodies, joints);
 
     for (auto& b : bodies) {
         if (!b.isStatic) {
@@ -402,6 +482,7 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
 
         if (allAsleep(bodies)) {
             contacts_.clear();
+            // Nothing moved this step, so joint loads (and lastForce) are unchanged.
             return;
         }
     }
@@ -505,6 +586,7 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
     const double h = dt / static_cast<double>(substeps_);
     const SoftParams soft = computeSoftParams(h, hertz_, zeta_);
 
+    beginJointForceStep(joints);
     for (int s = 0; s < substeps_; ++s) {
         for (auto& b : bodies) {
             if (b.isStatic || (sleepCfg_.enabled && b.sleeping)) continue;
@@ -531,12 +613,16 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
             applyImpulse(A, B, rA, rB, nVec * c.Pn + tVec * c.Pt);
         }
         for (auto& j : joints) {
+            if (j.broken) continue;
             computeJointMass(bodies, j);
             applyJointImpulse(bodies, j, {j.lam[0], j.lam[1]});
         }
 
         for (int it = 0; it < iters_; ++it) {
-            for (auto& j : joints) solveJointVelocity(bodies, j, h, &soft);
+            for (auto& j : joints) {
+                if (j.broken) continue;
+                solveJointVelocity(bodies, j, h, &soft);
+            }
             for (auto& c : contacts_) solveContactVelocity(bodies, c, &soft, false);
         }
 
@@ -550,6 +636,7 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
         if (relax_) {
             for (int it = 0; it < iters_; ++it) {
                 for (auto& j : joints) {
+                    if (j.broken) continue;
                     Vec2 cv = jointCvel(bodies, j);
                     Vec2 P{-(j.mass[0] * cv.x + j.mass[2] * cv.y),
                            -(j.mass[2] * cv.x + j.mass[1] * cv.y)};
@@ -560,11 +647,17 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
                 for (auto& c : contacts_) solveContactVelocity(bodies, c, &soft, true);
             }
         }
+        if (h > 0.0) {
+            for (auto& j : joints) {
+                if (!j.broken) accumulateJointForce(j, j.lam[0] / h, j.lam[1] / h);
+            }
+        }
         // Only apply impact restitution bias on the first substep
         if (s == 0) {
             for (auto& c : contacts_) c.restitutionBias = 0.0;
         }
     }
+    finishJointForceStep(bodies, joints);
 
     // 4. Update warm-start cache (swap flat tables, zero alloc)
     cacheCurr_.clear();
@@ -589,6 +682,7 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
             }
         }
         for (const auto& j : joints) {
+            if (j.broken) continue;
             if (j.bodyA >= 0 && j.bodyB >= 0 &&
                 !bodies[static_cast<size_t>(j.bodyA)].isStatic &&
                 !bodies[static_cast<size_t>(j.bodyB)].isStatic &&
@@ -662,6 +756,8 @@ void XPBDSolver::solveJoint(std::vector<RigidBody2D>& bodies, RevoluteJoint2D& j
 
     double dl0 = -(kyy * C.x - kxy * C.y) / det;
     double dl1 = -(kxx * C.y - kxy * C.x) / det;
+    j.xl[0] += dl0;
+    j.xl[1] += dl1;
 
     if (j.bodyA >= 0) {
         auto& A = bodies[j.bodyA];
@@ -707,6 +803,7 @@ void XPBDSolver::step(std::vector<RigidBody2D>& bodies,
     double h = dt / static_cast<double>(substeps_);
     std::vector<double> prevX(bodies.size()), prevY(bodies.size()), prevTh(bodies.size());
 
+    beginJointForceStep(joints);
     for (int s = 0; s < substeps_; ++s) {
         for (size_t i = 0; i < bodies.size(); ++i) {
             auto& b = bodies[i];
@@ -736,10 +833,14 @@ void XPBDSolver::step(std::vector<RigidBody2D>& bodies,
         for (int it = 0; it < iters_; ++it) {
             if (flip_) {
                 for (int k = static_cast<int>(joints.size()) - 1; k >= 0; --k) {
+                    if (joints[k].broken) continue;
                     solveJoint(bodies, joints[k]);
                 }
             } else {
-                for (auto& j : joints) solveJoint(bodies, j);
+                for (auto& j : joints) {
+                    if (j.broken) continue;
+                    solveJoint(bodies, j);
+                }
             }
             for (auto& c : contacts) solveContact(bodies, c);
         }
@@ -750,6 +851,14 @@ void XPBDSolver::step(std::vector<RigidBody2D>& bodies,
             b.vx = (b.x - prevX[i]) / h;
             b.vy = (b.y - prevY[i]) / h;
             b.w  = (b.th - prevTh[i]) / h;
+        }
+
+        // XPBD position multiplier -> force: F = lambda / h^2 (peak over substeps).
+        if (h > 0.0) {
+            const double invH2 = 1.0 / (h * h);
+            for (auto& j : joints) {
+                if (!j.broken) accumulateJointForce(j, j.xl[0] * invH2, j.xl[1] * invH2);
+            }
         }
 
         // Velocity-level Coulomb friction pass
@@ -776,6 +885,7 @@ void XPBDSolver::step(std::vector<RigidBody2D>& bodies,
             B.w  -= B.iI * rtB * dP;
         }
     }
+    finishJointForceStep(bodies, joints);
 }
 
 // ============================================================================
@@ -857,9 +967,15 @@ void AVBDSolver::step(std::vector<RigidBody2D>& bodies,
                       const std::vector<std::pair<int, int>>& ignorePairs,
                       double dt) {
     double h = dt / static_cast<double>(substeps_);
+    beginJointForceStep(joints);
     for (int s = 0; s < substeps_; ++s) {
         substep(bodies, joints, ignorePairs, h);
+        // AVBD dual variable al is already a force (the inertial term uses m / h^2).
+        for (auto& j : joints) {
+            if (!j.broken) accumulateJointForce(j, j.al[0], j.al[1]);
+        }
     }
+    finishJointForceStep(bodies, joints);
 }
 
 void AVBDSolver::substep(std::vector<RigidBody2D>& bodies,
@@ -910,6 +1026,7 @@ void AVBDSolver::substep(std::vector<RigidBody2D>& bodies,
         }
     }
     for (auto& j : joints) {
+        if (j.broken) continue;
         if (!j.avbdInit) {
             j.penalty[0] = j.penalty[1] = kPenMin;
             j.al[0] = j.al[1] = 0.0;
@@ -1000,6 +1117,7 @@ void AVBDSolver::substep(std::vector<RigidBody2D>& bodies,
             }
 
             for (const auto& j : joints) {
+                if (j.broken) continue;
                 if (j.bodyA != bi && j.bodyB != bi) continue;
                 bool isA = (j.bodyA == bi);
                 Vec2 pA, pB, rAw, rBw;
@@ -1052,6 +1170,7 @@ void AVBDSolver::substep(std::vector<RigidBody2D>& bodies,
                 }
             }
             for (auto& j : joints) {
+                if (j.broken) continue;
                 auto C = jointC(bodies, j, curAlpha);
                 double cVals[2] = {C.first, C.second};
                 for (int r = 0; r < 2; ++r) {
