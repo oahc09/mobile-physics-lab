@@ -2,6 +2,7 @@
 
 #include "mphys/simd_neon.hpp"
 #include <algorithm>
+#include <functional>
 #include <vector>
 
 namespace mphys {
@@ -45,6 +46,40 @@ struct Cloth3DMetrics {
     double avgFrameMicros = 0.0;
 };
 
+// ---------------------------------------------------------------------------
+// B2 extensions: runtime pins, multiple moving colliders, spatiotemporal wind.
+// All of these are opt-in; a Cloth3DSim that never calls them follows the legacy path.
+// ---------------------------------------------------------------------------
+
+enum class ClothColliderType { Sphere = 0, Capsule = 1, Plane = 2, Box = 3 };
+
+// Kinematic collider for cloth. Pose fields in use per type:
+//   Sphere : (ax, ay, az) = center, radius
+//   Capsule: (ax, ay, az)-(bx, by, bz) = segment, radius
+//   Plane  : (ax, ay, az) = a point on the plane, (bx, by, bz) = outward normal (cloth stays on +normal side)
+//   Box    : (ax, ay, az) = center, (bx, by, bz) = half extents, (qx, qy, qz, qw) = orientation quaternion
+// Colliders are kinematic: the cloth never pushes them back.
+struct ClothCollider3D {
+    ClothColliderType type = ClothColliderType::Sphere;
+    float ax = 0.0f, ay = 0.0f, az = 0.0f;
+    float bx = 0.0f, by = 1.0f, bz = 0.0f;
+    float radius = 0.2f;
+    float qx = 0.0f, qy = 0.0f, qz = 0.0f, qw = 1.0f;
+    float friction = 0.4f;   // Coulomb coefficient against cloth (position-level)
+    float thickness = 0.0f;  // extra contact offset added to the surface (cloth half-thickness)
+    bool enabled = true;
+};
+
+// Spatiotemporal wind velocity (m/s) at world position (x, y, z) and simulation time t (s).
+using ClothWindFieldFn = std::function<void(float x, float y, float z, float t,
+                                            float& wx, float& wy, float& wz)>;
+
+struct ClothAeroParams {
+    float airDensity = 1.225f;   // kg/m^3
+    float normalDrag = 1.2f;     // coefficient of the normal pressure term
+    float tangentDrag = 0.03f;   // skin-friction coefficient along the surface
+};
+
 // 3D Cloth Simulator backed by SoA layout, ARM NEON SIMD batches & spatial-hash self-collision.
 class Cloth3DSim {
 public:
@@ -67,15 +102,90 @@ public:
     const Cloth3DConfig& config() const { return cfg_; }
     int batchCount() const { return static_cast<int>(batches_.size()); }
 
+    // ---- Arbitrary vertex pins (runtime add / move / release) ----
+    // Pins vertex v at (x, y, z); the vertex becomes kinematic and is moved there.
+    // Pinning an already pinned vertex moves it (same as movePin).
+    void pinVertex(int v, float x, float y, float z);
+    // Pins vertex v where it is now.
+    void pinVertex(int v);
+    // Moves an existing pin target; the pin travels there linearly over the next step()
+    // (spread across substeps). Returns false if v is not pinned.
+    bool movePin(int v, float x, float y, float z);
+    // Releases a pin; the vertex becomes dynamic again and keeps its current velocity
+    // (for a pin moved during the last step, the pin's own travel velocity).
+    bool releasePin(int v);
+    bool isPinned(int v) const;
+    int pinCount() const;
+    // Direct state access for initialization / scripted scenes (resets prev = current).
+    void setVertexPosition(int v, float x, float y, float z);
+    void setVertexVelocity(int v, float vx, float vy, float vz);
+
+    // ---- Multiple kinematic colliders ----
+    // Returns the collider id. Pose updates are interpolated across the substeps of the next step().
+    int addCollider(const ClothCollider3D& c);
+    // Moves/reshapes collider id; keeps friction/thickness/enabled unless changed separately.
+    bool updateCollider(int id, const ClothCollider3D& pose);
+    bool setColliderEnabled(int id, bool enabled);
+    bool setColliderFriction(int id, float friction);
+    int colliderCount() const { return static_cast<int>(colliders_.size()); }
+    const ClothCollider3D& collider(int id) const { return colliders_.at(static_cast<size_t>(id)).cur; }
+    // Signed distance from point to collider surface (negative = inside). Unknown id -> +inf.
+    double colliderSignedDistance(int id, float x, float y, float z) const;
+    // Minimum clearance of any cloth vertex (including pinned) to any enabled extra collider
+    // (negative = penetration). No colliders -> +inf.
+    double minColliderClearance() const;
+    // Edge (segment) vs collider contact, catches thin colliders slipping between vertices. Default on.
+    void setEdgeCollision(bool on) { edgeCollision_ = on; }
+
+    // ---- Spatiotemporal wind ----
+    // Enables aerodynamic wind: per-triangle force from the triangle normal and the wind
+    // relative to the triangle velocity. Replaces the legacy constant windX/windZ acceleration.
+    void setWindField(ClothWindFieldFn field, const ClothAeroParams& aero = ClothAeroParams{});
+    // Returns to the legacy constant-acceleration wind (windX, windZ).
+    void clearWindField();
+    bool hasWindField() const { return static_cast<bool>(windField_); }
+    float time() const { return time_; }
+
 private:
     int idx(int r, int c) const { return r * cfg_.cols + c; }
     void solveSelfCollision(float h);
+    void stepExtended(float dt);
+    void applyAeroWind(float h, float tMid);
+    void applyPins(float alpha);
+    void solveExtraColliders(float alpha, float h, bool applyFriction);
+    void applyContactFrictionVelocity(float h);
 
     Cloth3DConfig cfg_;
     Capsule3Df capsule_;
     ParticleSoA p_;
     std::vector<DistBatchSoA> batches_; // Graph-colored independent constraint batches
     std::vector<Cloth3DLRA> lra_;
+
+    struct Pin {
+        int v = -1;
+        float sx = 0, sy = 0, sz = 0; // position at the start of the step
+        float tx = 0, ty = 0, tz = 0; // target at the end of the step
+        bool active = false;
+    };
+    struct ColliderState {
+        ClothCollider3D cur;   // pose at the end of the last step
+        ClothCollider3D prev;  // pose at the start of the current step
+        ClothCollider3D target;
+    };
+    std::vector<Pin> pins_;
+    std::vector<float> baseInvM_;
+    std::vector<ColliderState> colliders_;
+    std::vector<int> tris_;          // triangle vertex indices, 3 per triangle
+    std::vector<float> aeroAx_, aeroAy_, aeroAz_;
+    std::vector<float> fricNX_, fricNY_, fricNZ_, fricD_; // accumulated contact normal * depth
+    std::vector<uint8_t> contactOn_;
+    std::vector<float> contactN_, contactMu_, contactVs_;
+    ClothWindFieldFn windField_;
+    ClothAeroParams aero_;
+    bool edgeCollision_ = true;
+    bool extended_ = false;
+    float time_ = 0.0f;
+    float lastDt_ = 0.0f;
 };
 
 } // namespace mphys

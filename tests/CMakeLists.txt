@@ -80,3 +80,12 @@ add_mphys_test(test_ocean_gerstner test_ocean_gerstner.cpp)
 
 add_mphys_test(test_rigid2d_core test_rigid2d_core.cpp)
 add_mphys_test(test_theme_rigid2d test_theme_rigid2d.cpp)
+
+if(TARGET mphys_ext_gym)
+    add_executable(test_cloth_scarf test_cloth_scarf.cpp)
+    target_link_libraries(test_cloth_scarf PRIVATE mphys_ext_gym mphys)
+    if(NOT MSVC)
+        target_compile_options(test_cloth_scarf PRIVATE -O2 -Wall -Wextra)
+    endif()
+    add_test(NAME test_cloth_scarf COMMAND test_cloth_scarf)
+endif()

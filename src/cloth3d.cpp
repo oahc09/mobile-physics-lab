@@ -47,6 +47,8 @@ Cloth3DSim::Cloth3DSim(const Cloth3DConfig& cfg, const Capsule3Df& capsule)
         return std::sqrt(dx * dx + dy * dy + dz * dz);
     };
 
+    baseInvM_.assign(static_cast<size_t>(n), 1.0f / cfg_.massPerVertex);
+
     batches_.resize(12);
     for (int r = 0; r < cfg_.rows; ++r) {
         for (int c = 0; c < cfg_.cols; ++c) {
@@ -163,6 +165,10 @@ void Cloth3DSim::solveSelfCollision(float h) {
 }
 
 void Cloth3DSim::step(float dt) {
+    if (extended_) {
+        stepExtended(dt);
+        return;
+    }
     const float h = dt / static_cast<float>(cfg_.substeps);
     const float invH2 = 1.0f / (h * h);
 
