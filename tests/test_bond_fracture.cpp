@@ -726,6 +726,125 @@ void runBenchmarks(TestSuite& t) {
             fmtDouble(grid64Solve, 2) + " us");
 }
 
+
+void testMovedBodyRefactorsCachedGeometry(TestSuite& t) {
+    // Same 2x2 cyclic frame as testCyclicCoreEquilibrium. After the factors are cached,
+    // one body translates and rotates, which changes bond lever arms. The cached solve
+    // must rebuild and match an explicitly invalidated solve.
+    auto build = [](BondClusterSolver2D& solver) {
+        const Vec2 pos[4] = {{0.0, 1.0}, {2.0, 1.0}, {0.0, 2.0}, {2.0, 2.0}};
+        for (int i = 0; i < 4; ++i) {
+            BondNode2D nd;
+            nd.pos = pos[i];
+            nd.mass = 2.0;
+            nd.inertia = 0.5;
+            solver.addNode(nd);
+        }
+        auto addFrameBond = [&](int a, int b, Vec2 pWorld, Vec2 n) {
+            RigidBond2D bond;
+            bond.bodyA = a;
+            bond.bodyB = b;
+            bond.rA = (a >= 0) ? (pWorld - pos[a]) : pWorld;
+            bond.rB = (b >= 0) ? (pWorld - pos[b]) : pWorld;
+            bond.localNormalA = n;
+            bond.strength.tensileLimit = 1.0e6;
+            bond.strength.compressiveLimit = 1.0e6;
+            bond.strength.shearLimit = 1.0e6;
+            bond.strength.bendingLimit = 1.0e6;
+            bond.stiffness = 1000.0;
+            solver.addBond(bond);
+        };
+        addFrameBond(-1, 0, {0.0, 0.5}, {0.0, 1.0});
+        addFrameBond(-1, 1, {2.0, 0.5}, {0.0, 1.0});
+        addFrameBond(0, 1,  {1.0, 1.0}, {1.0, 0.0});
+        addFrameBond(0, 2,  {0.0, 1.5}, {0.0, 1.0});
+        addFrameBond(1, 3,  {2.0, 1.5}, {0.0, 1.0});
+        addFrameBond(2, 3,  {1.0, 2.0}, {1.0, 0.0});
+    };
+    auto load = [](BondClusterSolver2D& solver) {
+        solver.clearExternalLoads();
+        solver.addGravity({0.0, -10.0});
+        solver.addBodyForce(2, {15.0, 0.0}, 0.0);
+    };
+
+    BondFractureConfig cfg;
+    cfg.minOverloadSteps = 100;
+    BondClusterSolver2D solver(cfg);
+    solver.reserve(8, 12);
+    build(solver);
+
+    load(solver);
+    solver.step(1.0 / 60.0);
+    load(solver);
+    solver.step(1.0 / 60.0);
+    t.check("Stationary cyclic cluster keeps cached LDL^T factors",
+            solver.lastStats().factorizationsDone == 0,
+            "factorizations=" + std::to_string(solver.lastStats().factorizationsDone));
+
+    // Move the top-right body relative to the others (translation + rotation).
+    solver.node(3).pos = {2.35, 2.20};
+    solver.node(3).angle = 0.45;
+
+    gAllocCount = 0;
+    gTrackAllocs = true;
+    load(solver);
+    solver.step(1.0 / 60.0);
+    gTrackAllocs = false;
+    const size_t movedAllocs = gAllocCount;
+    const int movedFactors = solver.lastStats().factorizationsDone;
+
+    std::vector<CrossSectionWrench2D> moved;
+    for (int e = 0; e < solver.bondCount(); ++e) moved.push_back(solver.bond(e).lastWrench);
+
+    solver.invalidateTopology();
+    load(solver);
+    solver.step(1.0 / 60.0);
+    double maxDiff = 0.0;
+    for (int e = 0; e < solver.bondCount(); ++e) {
+        const auto& w = solver.bond(e).lastWrench;
+        maxDiff = std::max(maxDiff, std::abs(w.fx - moved[static_cast<size_t>(e)].fx));
+        maxDiff = std::max(maxDiff, std::abs(w.fy - moved[static_cast<size_t>(e)].fy));
+        maxDiff = std::max(maxDiff, std::abs(w.tau - moved[static_cast<size_t>(e)].tau));
+    }
+    t.check("Moved body rebuilds cached factors", movedFactors >= 1,
+            "factorizations=" + std::to_string(movedFactors));
+    t.check("Moved-body wrenches match invalidateTopology() rebuild (< 1e-6)",
+            maxDiff < 1e-6, "maxDiff=" + fmtDouble(maxDiff, 12));
+    t.check("Geometry-driven refactorization allocates nothing on the hot path",
+            movedAllocs == 0, "allocs=" + std::to_string(movedAllocs));
+
+    // After the rebuild, an unchanged pose must hit the cache again.
+    load(solver);
+    solver.step(1.0 / 60.0);
+    t.check("After rebuild, stationary moved pose reuses the new factors",
+            solver.lastStats().factorizationsDone == 0,
+            "factorizations=" + std::to_string(solver.lastStats().factorizationsDone));
+
+    // syncNodesFromRigidBodies must notice the same relative motion.
+    std::vector<RigidBody2D> bodies(4);
+    for (int i = 0; i < 4; ++i) {
+        bodies[static_cast<size_t>(i)] = RigidBody2D::makeBox(0.4, 0.4, 1.0, 0.0, 0.0);
+        bodies[static_cast<size_t>(i)].x = solver.node(i).pos.x;
+        bodies[static_cast<size_t>(i)].y = solver.node(i).pos.y;
+        bodies[static_cast<size_t>(i)].th = solver.node(i).angle;
+        bodies[static_cast<size_t>(i)].isStatic = false;
+    }
+    solver.syncNodesFromRigidBodies(bodies);
+    load(solver);
+    solver.step(1.0 / 60.0);
+    const int syncSame = solver.lastStats().factorizationsDone;
+    bodies[2].x += 0.25;
+    bodies[2].th -= 0.3;
+    solver.syncNodesFromRigidBodies(bodies);
+    load(solver);
+    solver.step(1.0 / 60.0);
+    t.check("syncNodesFromRigidBodies keeps cache when poses are unchanged", syncSame == 0,
+            "factorizations=" + std::to_string(syncSame));
+    t.check("syncNodesFromRigidBodies invalidates cache after relative motion",
+            solver.lastStats().factorizationsDone >= 1,
+            "factorizations=" + std::to_string(solver.lastStats().factorizationsDone));
+}
+
 } // namespace
 
 int main() {
@@ -735,6 +854,7 @@ int main() {
     testCantileverBendingFracture(t);
     testHangingPendantWeakestBond(t);
     testCyclicCoreEquilibrium(t);
+    testMovedBodyRefactorsCachedGeometry(t);
     testSpikeImmunityAndImpactOverride(t);
     testRigidBodyAndJointIntegration(t);
     testDeterminismAndZeroAlloc(t);

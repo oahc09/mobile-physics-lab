@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <new>
 #include <string>
+#include <vector>
 
 namespace {
 long long gAllocCount = 0;
@@ -425,6 +426,33 @@ int main() {
                     base, up, delta);
         check("performance: upgraded PC CPU frame time <= baseline + 15%", delta <= 15.0,
               "delta=" + f(delta) + "%");
+    }
+
+
+    // No-op air coupling must preserve the legacy trajectory bit-for-bit.
+    {
+        auto run = [](bool setNoop) {
+            Cloth3DConfig cfg;
+            cfg.rows = 10; cfg.cols = 8; cfg.spacing = 0.05f; cfg.substeps = 4; cfg.iterations = 2;
+            cfg.enableCapsule = false;
+            Cloth3DSim c(cfg, Capsule3Df{});
+            if (setNoop) {
+                ClothAirCoupling a;  // rates 0, entrainment 1
+                c.setAirCoupling(a);
+            }
+            for (int i = 0; i < 40; ++i) c.step(1.f / 60.f);
+            const auto& p = c.particles();
+            std::vector<float> out;
+            for (int i = 0; i < p.count; ++i) {
+                out.push_back(p.px[i]); out.push_back(p.py[i]); out.push_back(p.pz[i]);
+                out.push_back(p.vx[i]); out.push_back(p.vy[i]); out.push_back(p.vz[i]);
+            }
+            return out;
+        };
+        const auto a = run(false);
+        const auto b = run(true);
+        check("setAirCoupling with zero rates and entrainment 1 keeps the legacy trajectory bit-identical",
+              a == b && !a.empty(), "samples=" + std::to_string(a.size()));
     }
 
     std::printf("== %d / %d passed ==\n", gPass, gTotal);

@@ -315,6 +315,8 @@ void BondClusterSolver2D::reserve(int maxBodies, int maxBonds) {
     compNodes_.reserve(n);
     localIndex_.reserve(n);
     refPos_.reserve(n);
+    factoredPos_.reserve(n);
+    factoredAngle_.reserve(n);
     tips_.reserve(n);
     coreEdges_.reserve(m);
     factorRows_.reserve(n);
@@ -364,6 +366,8 @@ void BondClusterSolver2D::ensureNodeCapacity(size_t n) {
     compId_.resize(n, -1);
     localIndex_.resize(n, -1);
     refPos_.resize(n, Vec2{0.0, 0.0});
+    factoredPos_.resize(n, Vec2{0.0, 0.0});
+    factoredAngle_.resize(n, 0.0);
 }
 
 void BondClusterSolver2D::ensureBondCapacity(size_t m) {
@@ -410,6 +414,10 @@ void BondClusterSolver2D::syncNodesFromRigidBodies(const std::vector<RigidBody2D
         nodes_[i].isStatic = b.isStatic;
     }
     if (staticChanged) topologyDirty_ = true;
+    // Cached block LDL^T factors and refPos_ depend on the bond anchor geometry.
+    // Any node pose change beyond tolerance invalidates them; stationary clusters
+    // keep hitting the cached path.
+    if (!topologyDirty_ && geometryChangedSinceFactorization()) topologyDirty_ = true;
 }
 
 int BondClusterSolver2D::addBond(const RigidBond2D& bond) {
@@ -852,6 +860,35 @@ void BondClusterSolver2D::rebuildTopologyAndFactors() {
     stats_.cyclicCoreNodes    = totalCoreNodes;
     stats_.factorizationsDone = factorCount;
     topologyDirty_            = false;
+    snapshotFactoredGeometry();
+}
+
+void BondClusterSolver2D::snapshotFactoredGeometry() {
+    const size_t n = nodes_.size();
+    if (factoredPos_.size() < n) factoredPos_.resize(n, Vec2{0.0, 0.0});
+    if (factoredAngle_.size() < n) factoredAngle_.resize(n, 0.0);
+    for (size_t i = 0; i < n; ++i) {
+        factoredPos_[i] = nodes_[i].pos;
+        factoredAngle_[i] = nodes_[i].angle;
+    }
+}
+
+bool BondClusterSolver2D::geometryChangedSinceFactorization() const {
+    constexpr double kPosTol = 1e-5;
+    constexpr double kAngTol = 1e-5;
+    constexpr double kTwoPi = 6.283185307179586476925286766559;
+    const size_t n = nodes_.size();
+    if (factoredPos_.size() < n || factoredAngle_.size() < n) return true;
+    for (size_t i = 0; i < n; ++i) {
+        const double dx = nodes_[i].pos.x - factoredPos_[i].x;
+        const double dy = nodes_[i].pos.y - factoredPos_[i].y;
+        if (dx * dx + dy * dy > kPosTol * kPosTol) return true;
+        double d = std::fabs(nodes_[i].angle - factoredAngle_[i]);
+        d = std::fmod(d, kTwoPi);
+        if (d > 0.5 * kTwoPi) d = kTwoPi - d;
+        if (d > kAngTol) return true;
+    }
+    return false;
 }
 
 void BondClusterSolver2D::solveEquilibriumPass(double dt) {
@@ -1029,6 +1066,10 @@ int BondClusterSolver2D::step(double dt) {
         stats_.liveBondCount = liveBondCount();
         return 0;
     }
+
+    // Direct writes through node() bypass syncNodesFromRigidBodies, so re-check
+    // the factorization snapshot here as well.
+    if (!topologyDirty_ && geometryChangedSinceFactorization()) topologyDirty_ = true;
 
     if (topologyDirty_) {
         rebuildTopologyAndFactors();

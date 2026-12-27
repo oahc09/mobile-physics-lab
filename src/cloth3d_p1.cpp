@@ -64,8 +64,12 @@ void Cloth3DSim::setAirCoupling(const ClothAirCoupling& air) {
     air_.ambientX = finiteOr(air_.ambientX, 0.0f);
     air_.ambientY = finiteOr(air_.ambientY, 0.0f);
     air_.ambientZ = finiteOr(air_.ambientZ, 0.0f);
-    airOn_ = true;
-    extended_ = true;
+    // A coupling with zero rates and the default entrainment of 1 is a no-op:
+    // keep the legacy step path so trajectories stay bit-identical.
+    const bool noop = air_.couplingRate == 0.0f && air_.linearDrag == 0.0f &&
+                      air_.quadraticDrag == 0.0f && air_.entrainment == 1.0f;
+    airOn_ = !noop;
+    if (!noop) extended_ = true;
     const size_t n = static_cast<size_t>(p_.count);
     velBeforeX_.resize(n);
     velBeforeY_.resize(n);

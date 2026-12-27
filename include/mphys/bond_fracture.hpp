@@ -315,6 +315,10 @@ private:
     std::vector<int> compNodes_;
     std::vector<int> localIndex_;
     std::vector<Vec2> refPos_;
+    // Node poses captured when the cached factors were built. Relative body motion
+    // changes lever arms, so a pose drift beyond tolerance forces a refactorization.
+    std::vector<Vec2> factoredPos_;
+    std::vector<double> factoredAngle_;
     std::vector<TipEntry> tips_;
     std::vector<int> coreEdges_;
     std::vector<FactorRow> factorRows_;
@@ -346,6 +350,8 @@ private:
     void ensureNodeCapacity(size_t n);
     void ensureBondCapacity(size_t m);
     void rebuildTopologyAndFactors();
+    void snapshotFactoredGeometry();
+    bool geometryChangedSinceFactorization() const;
     void solveEquilibriumPass(double dt);
     void computeBondWorldGeometry();
 };

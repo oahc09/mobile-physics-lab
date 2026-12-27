@@ -7,7 +7,12 @@
 #include "mphys_ext/gym/physics_gym.hpp"
 #include "mphys_ext/gym/json_lite.hpp"
 #include "mphys_ext/gym/soft_raster.hpp"
+#if !defined(MPHYS_HAVE_THEME_SCHEMA)
+#define MPHYS_HAVE_THEME_SCHEMA 0
+#endif
+#if MPHYS_HAVE_THEME_SCHEMA
 #include "mphys_ext/theme_schema/mphys_theme_schema.hpp"
+#endif
 #include "mphys/theme_rigid2d.hpp"
 
 #include <algorithm>
@@ -28,9 +33,11 @@ namespace agent {
 
 namespace {
 
+#if MPHYS_HAVE_THEME_SCHEMA
 using mphys_theme::ThemeConfig;
 using mphys_theme::ThemeBodyDesc;
 using mphys_theme::ThemeMotion;
+#endif
 
 // ------------------------------------------------------------------ fs utils
 bool readFile(const std::string& path, std::string& out) {
@@ -137,6 +144,7 @@ double roundTo(double v, double scale) {
 Json num(double v) { return Json::makeNumber(std::isfinite(v) ? v : 0.0); }
 Json str(const std::string& s) { return Json::makeString(s); }
 Json boolean(bool b) { return Json::makeBool(b); }
+#if MPHYS_HAVE_THEME_SCHEMA
 Json arr2(double a, double b) {
     Json j = Json::makeArray();
     j.push(num(roundTo(a, 1e6)));
@@ -151,6 +159,7 @@ Json arr4(double a, double b, double c, double d) {
     j.push(num(roundTo(d, 1e6)));
     return j;
 }
+#endif
 
 void printJson(const Json& j) { std::cout << j.dump(true) << "\n"; }
 
@@ -164,6 +173,7 @@ Json failJson(const std::string& cmd, const std::string& msg, int code = 1) {
     return e;
 }
 
+#if MPHYS_HAVE_THEME_SCHEMA
 const char* shapeName(mphys::ShapeType2D s) {
     switch (s) {
         case mphys::ShapeType2D::Circle: return "circle";
@@ -171,8 +181,10 @@ const char* shapeName(mphys::ShapeType2D s) {
         default: return "box";
     }
 }
+#endif
 
 // ------------------------------------------------------------------ repo discovery
+
 bool looksLikeRepo(const std::string& d) {
     // Require the theme samples plus a source marker so a build tree that merely
     // contains extensions/ and samples/ is never mistaken for the repository root.
@@ -373,6 +385,19 @@ bool readPng(const std::string& path, Image& img, std::string& err) {
         err = "unsupported PNG format in '" + path + "' (need 8-bit RGB/RGBA, non-interlaced)";
         return false;
     }
+    // Reject non-positive or absurd dimensions before allocating pixel buffers.
+    constexpr int kMaxPngDim = 16384;
+    if (w <= 0 || h <= 0 || w > kMaxPngDim || h > kMaxPngDim) {
+        err = "invalid PNG dimensions in '" + path + "'";
+        return false;
+    }
+    {
+        const size_t pixels = size_t(w) * size_t(h);
+        if (pixels / size_t(w) != size_t(h) || pixels > size_t(kMaxPngDim) * size_t(kMaxPngDim)) {
+            err = "PNG pixel count overflow in '" + path + "'";
+            return false;
+        }
+    }
     std::vector<uint8_t> raw;
     if (!inflateZlib(idat, raw)) { err = "cannot inflate PNG '" + path + "'"; return false; }
     const int bpp = ctype == 2 ? 3 : 4;
@@ -383,6 +408,7 @@ bool readPng(const std::string& path, Image& img, std::string& err) {
     for (int y = 0; y < h; ++y) {
         const size_t row = size_t(y) * (stride + 1);
         const int ft = raw[row];
+        if (ft < 0 || ft > 4) { err = "invalid PNG filter type in '" + path + "'"; return false; }
         for (size_t i = 0; i < stride; ++i) {
             const int x = raw[row + 1 + i];
             const int a = i >= size_t(bpp) ? cur[i - size_t(bpp)] : 0;
@@ -455,6 +481,7 @@ struct Audit {
     std::vector<std::string> warnings;
 };
 
+#if MPHYS_HAVE_THEME_SCHEMA
 struct Box2 {
     double minX, minY, maxX, maxY;
 };
@@ -547,12 +574,14 @@ Json diagnosticsJson(const mphys_theme::ThemeLoadResult& lr) {
     return arr;
 }
 
+#endif
 Json stringsJson(const std::vector<std::string>& v) {
     Json a = Json::makeArray();
     for (const auto& s : v) a.push(str(s));
     return a;
 }
 
+#if MPHYS_HAVE_THEME_SCHEMA
 Json themeInspectJson(const std::string& path, const mphys_theme::ThemeLoadResult& lr, bool& auditOk) {
     Json root = Json::makeObject();
     root.set("tool", str("physics_gym"));
@@ -892,6 +921,7 @@ bool writeThemeContactSheet(const ThemeConfig& cfg, const ThemeSimOutput& sim, c
     return writePngRGB(path, sheet);
 }
 
+#endif
 // ------------------------------------------------------------------ unified run result
 struct RunRecord {
     Json metrics;       // unified metrics.json content
@@ -922,6 +952,7 @@ struct RunOptions {
 };
 
 // Runs a theme config file and writes artifacts into outDir (may be empty to skip artifacts).
+#if MPHYS_HAVE_THEME_SCHEMA
 RunRecord runThemeFile(const std::string& themePath, const std::string& outDir, int frames, bool strict) {
     RunRecord rr;
     mphys_theme::ThemeLoadResult lr = mphys_theme::loadThemeConfigFromFile(themePath);
@@ -1036,6 +1067,21 @@ RunRecord runThemeFile(const std::string& themePath, const std::string& outDir, 
     rr.exitCode = code;
     return rr;
 }
+
+#else
+// Built without the theme_schema extension: theme documents cannot be simulated.
+constexpr const char* kNoThemeSchema =
+    "physics_gym was built without theme_schema (-DMPHYS_BUILD_EXT_THEME_SCHEMA=OFF); theme configs and --theme are unavailable";
+
+RunRecord runThemeFile(const std::string& themePath, const std::string& outDir, int frames, bool strict) {
+    (void)outDir; (void)frames; (void)strict;
+    RunRecord rr;
+    rr.exitCode = 1;
+    rr.error = std::string(kNoThemeSchema) + " (requested '" + themePath + "')";
+    rr.metrics = failJson("run", rr.error);
+    return rr;
+}
+#endif
 
 // Estimate rollout frames for a scene config (mirrors physics_gym default capture spacing).
 int sceneTotalFrames(const std::string& id, const Json* params) {
@@ -1256,6 +1302,9 @@ int cmdDoctor(const std::string& exe, const std::vector<std::string>& args) {
         add("physics_gym_rollout", true, r.exitCode == 0, r.exitCode == 0 ? "theme_rigid2d default rollout passed" : "theme_rigid2d rollout failed");
     }
 
+    // 4. repo root + sample themes
+    const std::string root = findRepoRoot(repo, exe);
+#if MPHYS_HAVE_THEME_SCHEMA
     // 3. theme_schema linked and functional
     {
         const char* minimal = "{\"schemaVersion\":1,\"name\":\"doctor\",\"bodies\":[{\"id\":\"a\",\"shape\":\"circle\",\"position\":[1.0,1.0],\"radius\":0.2}]}";
@@ -1265,8 +1314,6 @@ int cmdDoctor(const std::string& exe, const std::vector<std::string>& args) {
         add("theme_schema", true, lr.ok && built, lr.ok && built ? "theme_schema parses, validates and builds a ThemeRigid2DWorld" : "theme_schema failed to load/build a minimal theme");
     }
 
-    // 4. repo root + sample themes
-    const std::string root = findRepoRoot(repo, exe);
     if (!repo.empty() && root.empty()) {
         add("repo_root", true, false, "--repo '" + repo + "' is not a mobile-physics-cpp checkout (samples/themes missing)");
     } else {
@@ -1285,6 +1332,10 @@ int cmdDoctor(const std::string& exe, const std::vector<std::string>& args) {
         }
         add("sample_themes", true, good == 3, good == 3 ? "3 sample theme configs readable and valid in " + td : detail);
     }
+#else
+    add("theme_schema", false, false, "theme_schema extension not built into this physics_gym (MPHYS_BUILD_EXT_THEME_SCHEMA=OFF)");
+    add("sample_themes", false, false, "sample theme validation skipped: theme_schema extension not built");
+#endif
 
     // 5. output dir writable
     if (!outDir.empty()) {
@@ -1384,10 +1435,16 @@ int cmdInspect(const std::vector<std::string>& args) {
             printJson(failJson("inspect", "cannot read theme config '" + theme + "'"));
             return 1;
         }
+#if MPHYS_HAVE_THEME_SCHEMA
         auto lr = mphys_theme::loadThemeConfigFromString(text);
         bool auditOk = false;
         result = themeInspectJson(theme, lr, auditOk);
         code = lr.ok ? 0 : 1;
+#else
+        (void)text;
+        printJson(failJson("inspect", kNoThemeSchema));
+        return 1;
+#endif
     } else {
         const SceneSpec* spec = nullptr;
         for (const auto& s : sceneRegistry()) if (s.id == scene) spec = &s;
@@ -1643,8 +1700,12 @@ Comparison compareRuns(const Json& before, const Json& after) {
         }
         // time_to_sleep -1 means never slept: worse than any finite value
         if (n == "time_to_sleep_s" && hb && ha && (b < 0) != (a < 0)) {
-            if (a < 0) { status = "regressed"; }
-            else { status = "improved"; }
+            // Undo the numeric comparison above (-1 is smaller than any finite time,
+            // which would otherwise count "never slept -> slept" as a regression).
+            if (status == "improved") --c.improved;
+            else if (status == "regressed") --c.regressed;
+            if (a < 0) { status = "regressed"; ++c.regressed; }
+            else { status = "improved"; ++c.improved; }
         }
         if (isViolationMetric(n) && hb && ha && a > b) newViolation = true;
         if (n == "finite" && hb && ha && a < b) newViolation = true;
@@ -1693,7 +1754,8 @@ std::string cell(const Json& row, const char* k) {
     const Json* v = row.find(k);
     if (!v || v->isNull()) return "-";
     if (v->isNumber()) return fmt(v->asNumber(), 5);
-    return v->asString();
+    if (v->isBool()) return v->asBool() ? "true" : "false";
+    return htmlEscape(v->asString());
 }
 
 int cmdReport(const std::vector<std::string>& args, bool quiet = false) {
@@ -1860,6 +1922,7 @@ int cmdGuard(const std::vector<std::string>& args) {
         bool auditOk = true;
         std::string why;
         if (baselineIsTheme) {
+#if MPHYS_HAVE_THEME_SCHEMA
             auto lr = mphys_theme::loadThemeConfigFromFile(baselinePath);
             auditOk = lr.ok;
             audit.set("schema_valid", boolean(lr.ok));
@@ -1868,6 +1931,10 @@ int cmdGuard(const std::vector<std::string>& args) {
                 Audit a = auditTheme(lr.config);
                 audit.set("warnings", stringsJson(a.warnings));
             } else why = "baseline theme failed schema validation";
+#else
+            auditOk = false;
+            why = kNoThemeSchema;
+#endif
         } else if (!base.config.empty() && !isFile(base.config)) {
             auditOk = false; why = "cannot read baseline config '" + base.config + "'";
         } else if (!base.scene.empty()) {
@@ -1895,8 +1962,7 @@ int cmdGuard(const std::vector<std::string>& args) {
 
     // 2. baseline run
     const std::string baseDir = joinPath(outDir, "iter_00_baseline");
-    RunRecord b = runAny(base, true);
-    // runAny writes into base.outDir; rerun with explicit dir
+    RunRecord b;
     {
         RunOptions bo = base;
         bo.outDir = baseDir;
@@ -1928,7 +1994,10 @@ int cmdGuard(const std::vector<std::string>& args) {
         double v = 0;
         if (mm) {
             v += std::max(0.0, jnum(*mm, "out_of_bounds"));
-            v += std::max(0.0, jnum(*mm, "avoidance_overlaps"));
+            // Acceptance uses the final-frame overlap; the cumulative count includes
+            // transient touch-downs on static shelves and must not trigger a rollback.
+            if (mm->find("avoidance_overlaps_final")) v += std::max(0.0, jnum(*mm, "avoidance_overlaps_final"));
+            else v += std::max(0.0, jnum(*mm, "avoidance_overlaps"));
             if (mm->find("finite") && jnum(*mm, "finite") == 0) v += 1;
         }
         return v;
@@ -1964,9 +2033,14 @@ int cmdGuard(const std::vector<std::string>& args) {
         if (!readable) auditMsg = "candidate unreadable";
         else if (!parsed) auditMsg = "candidate is not valid JSON";
         else if (candTheme) {
+#if MPHYS_HAVE_THEME_SCHEMA
             auto lr = mphys_theme::loadThemeConfigFromString(t);
             auditOk = lr.ok;
             if (!lr.ok) auditMsg = "candidate failed theme schema validation: " + lr.summary();
+#else
+            auditOk = false;
+            auditMsg = kNoThemeSchema;
+#endif
         }
         if (!auditOk) {
             e.set("decision", str("rejected_audit_failed"));
@@ -1996,6 +2070,7 @@ int cmdGuard(const std::vector<std::string>& args) {
         bool regress = false;
         std::string reason;
         if (bp && !cp) { regress = true; reason = "candidate fails acceptance while best passes"; }
+        else if (cp && !bp) { regress = false; }  // a passing candidate is never rolled back against a failing best
         else if (newViol) { regress = true; reason = "candidate introduces new violations"; }
         else if (cp == bp && cs < bs - 1e-9) { regress = true; reason = "candidate score " + fmt(cs, 4) + " < best score " + fmt(bs, 4); }
         if (regress) {

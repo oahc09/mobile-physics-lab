@@ -332,6 +332,76 @@ int main() {
               "exit " + std::to_string(r4.code));
     }
 
+
+    // ---------------- review regressions: guard acceptance + sleep-time report ----------------
+    {
+        // Failing baseline with fewer cumulative (transient) avoidance touches than a passing candidate.
+        std::string base = readFile(lock);
+        auto replaceOnce = [](std::string s, const std::string& a, const std::string& b) {
+            const size_t p = s.find(a);
+            if (p != std::string::npos) s.replace(p, a.size(), b);
+            return s;
+        };
+        const std::string failBase = replaceOnce(base, "\"restitution\": 0.12", "\"restitution\": 0.3");
+        const std::string passCand = replaceOnce(base, "\"shakeImpulse\": 0.35", "\"shakeImpulse\": 0.15");
+        const std::string fb = gTmp + "/guard_overlap_base.json";
+        const std::string cd = gTmp + "/guard_overlap_cands";
+        std::system(("mkdir -p " + q(cd)).c_str());
+        writeFile(fb, failBase);
+        writeFile(cd + "/01_pass_more_transient_overlaps.json", passCand);
+        run("run --theme " + q(fb) + " --out-dir " + q(gTmp + "/overlap_base"));
+        run("run --theme " + q(cd + "/01_pass_more_transient_overlaps.json") + " --out-dir " + q(gTmp + "/overlap_cand"));
+        mphys_gym::Json mb, mc;
+        const bool okm = parseJson(readFile(gTmp + "/overlap_base/metrics.json"), mb) &&
+                         parseJson(readFile(gTmp + "/overlap_cand/metrics.json"), mc);
+        const double cumB = okm && mb.find("metrics") ? numOf(*mb.find("metrics"), "avoidance_overlaps") : -1;
+        const double cumC = okm && mc.find("metrics") ? numOf(*mc.find("metrics"), "avoidance_overlaps") : -1;
+        const double finC = okm && mc.find("metrics") ? numOf(*mc.find("metrics"), "avoidance_overlaps_final") : -1;
+        check("guard fixture: failing baseline has fewer cumulative avoidance overlaps than passing candidate",
+              okm && !boolOf(mb, "passed") && boolOf(mc, "passed") && cumC > cumB && finC == 0,
+              "base cum " + std::to_string(cumB) + " cand cum " + std::to_string(cumC) + " cand final " + std::to_string(finC));
+
+        const std::string gd = gTmp + "/guard_overlap";
+        auto r = run("guard --theme " + q(fb) + " --candidates " + q(cd) + " --out-dir " + q(gd));
+        mphys_gym::Json s, hist;
+        const bool ok = parseJson(readFile(gd + "/guard_summary.json"), s);
+        const bool okh = parseJson(readFile(gd + "/history.json"), hist);
+        const std::string dec = okh ? decisionOf(hist, "01_pass_more_transient_overlaps.json") : "";
+        check("guard: passing candidate is accepted even if cumulative avoidance overlaps increased",
+              ok && r.code == 0 && boolOf(s, "final_passed") && dec == "accepted_new_best",
+              "exit " + std::to_string(r.code) + " decision " + dec);
+    }
+    {
+        auto metrics = [](double tts, bool passed) {
+            std::ostringstream o;
+            o << "{\"tool\":\"physics_gym\",\"passed\":" << (passed ? "true" : "false")
+              << ",\"score\":" << (passed ? 0.8 : 0.4)
+              << ",\"metrics\":{\"time_to_sleep_s\":" << tts << ",\"max_penetration_m\":0.01}}";
+            return o.str();
+        };
+        const std::string db = gTmp + "/sleep_before";
+        const std::string da = gTmp + "/sleep_after";
+        std::system(("mkdir -p " + q(db) + " " + q(da)).c_str());
+        writeFile(db + "/metrics.json", metrics(-1, false));
+        writeFile(da + "/metrics.json", metrics(0.5, true));
+        const std::string html = gTmp + "/report_sleep.html";
+        auto rr = run("report --before " + q(db) + " --after " + q(da) + " --out " + q(html));
+        const std::string h = readFile(html);
+        const bool rowImproved = h.find("<tr class=\"improved\"><td>time_to_sleep_s</td>") != std::string::npos;
+        const bool counted = rr.out.find("\"improved_metrics\": 3") != std::string::npos &&
+                             rr.out.find("\"regressed_metrics\": 0") != std::string::npos;
+        check("report: time_to_sleep_s -1 -> 0.5 counts as improved, not regressed",
+              rr.code == 0 && rowImproved && counted, "rowImproved=" + std::to_string(rowImproved));
+
+        writeFile(db + "/metrics.json", metrics(0.5, true));
+        writeFile(da + "/metrics.json", metrics(-1, false));
+        auto rr2 = run("report --before " + q(db) + " --after " + q(da) + " --out " + q(gTmp + "/report_sleep_rev.html"));
+        const std::string h2 = readFile(gTmp + "/report_sleep_rev.html");
+        const bool rowRegressed = h2.find("<tr class=\"regressed\"><td>time_to_sleep_s</td>") != std::string::npos;
+        check("report: time_to_sleep_s 0.5 -> -1 counts as regressed",
+              rr2.code == 0 && rowRegressed, "rowRegressed=" + std::to_string(rowRegressed));
+    }
+
     std::cout << "test_physics_gym_agent: " << gPass << "/" << gTotal << " passed\n";
     std::system(("rm -rf " + q(gTmp)).c_str());
     return gPass == gTotal ? 0 : 1;

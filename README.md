@@ -1,7 +1,7 @@
 # Mobile Physics Simulation Theory Verification (C++17)
 
 面向移动端物理仿真的 **零第三方依赖 C++17 完整理论验证、ARM NEON SIMD 向量化、2D/3D 柔体流体与解耦 SDL3 可视化工程**。  
-工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**32 套独立 `ctest` 测试、`physics_verify` 87 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
+工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**35 套独立 `ctest` 测试、`physics_verify` 87 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
 
 ## 全书算法 100% 覆盖对照表
 
@@ -13,6 +13,7 @@
 | 第 4.1 节 | 宽相：Dynamic BVH (SAH)、Sweep-and-Prune、Spatial Hash | `broadphase.hpp/.cpp` | `test_broadphase_sched` (8/8) | Scene 6 |
 | 第 4.2–4.3 节 | 2D/3D GJK+EPA、SAT、3D CCD (Conservative Advancement)、Box-Box Sutherland-Hodgman 4 点裁剪 | `collision.hpp/.cpp`, `collision3d.hpp/.cpp` | `test_collision` (8/8), `test_broadphase_sched` | Scene 6 |
 | 第 5.1 & 5.5 节 | 2D/3D 布料 XPBD + LRA + 胶囊体代理 + 空间哈希自碰撞 | `cloth.hpp/.cpp`, `cloth3d.hpp/.cpp` | `test_cloth` (4/4), `test_3d`, `test_softbody_cosserat` | Scene 3, 5 |
+| P1 布料升级 | 只抗拉 XPBD 距离约束（`tensionOnly`）、节点级长程附着（LRA）、风场裹挟与气动阻力（默认关闭，关闭时与旧路径逐位一致） | `cloth3d.hpp`, `cloth3d_p1.cpp` | `test_cloth_lra_drag` | — |
 | 第 5.2–5.3 节 | Projective Dynamics (Cholesky Local-Global)、XPBD & VBD 3D 四面体软体（3×3 牛顿 + 图着色） | `softbody.hpp/.cpp` | `test_softbody_cosserat` (6/6) | Scene 7 |
 | 第 5.4 节 | XPBD Cosserat 杆（四元数局部标架 + Darboux 弯曲-扭转耦合） | `cosserat.hpp/.cpp` | `test_softbody_cosserat` (6/6) | Scene 7 |
 | 第 6.1–6.2 节 | 2D 流体：PBF (Poly6/Spiky/XSPH/Vorticity)、WCSPH (Tait EOS)、DFSPH (常密度+无散速度) | `fluid.hpp/.cpp` | `test_fluids_mpm` (5/5) | Scene 8 |
@@ -29,6 +30,9 @@
 | 业务补齐 2 | 2D 局部力场草地角度弹簧弯曲 + 移动角色尾迹 + 行进风波 | `grass_field.hpp/.cpp` | `test_aero_grass` (5/5) | Scene 19 |
 | 业务补齐 3 | 480Hz（8 子步）4 轮射线车辆悬挂 + 防倾杆 + 饱和轮胎摩擦 | `vehicle_suspension.hpp/.cpp` | `test_vehicle_fracture` (4/4) | Scene 20 |
 | 业务补齐 4 | 离线预破碎（体积守恒 + 内外双材质/UV）+ 简化凸包代理 + 多级嵌套 Cluster 冲量解绑 | `fracture.hpp/.cpp` | `test_vehicle_fracture` (4/4) | Scene 21 |
+| P2 平衡断裂 | 截面内力 + 扭矩联合屈服判据（2D 3-DoF / 3D 6-DoF）与连通图局部静力平衡求解（树链叶凝聚 + 环状核心块 LDL^T 缓存） | `bond_fracture.hpp/.cpp` | `test_bond_fracture` | — |
+| P3 事件流 | 标准化碰撞/开裂/碎裂事件字段、预分配环形缓冲、确定性种子次级发射点 | `physics_events.hpp/.cpp` | `test_physics_events`, `test_physics_events_v2` | — |
+| P4 压力求解预研 | 稀疏多色平滑 + 多重网格压力求解基准与 Slang 接入评估（仅调研与独立 PoC，不改主干构建） | `docs/research/p4_multigrid_pressure_and_slang_eval.md`, `docs/research/poc_multigrid_pressure.cpp` | — | — |
 
 
 ## Physics Gym (Sim-in-the-Loop JSON CLI)
@@ -46,6 +50,7 @@ echo '{"scene":"rigid_stack_2d","params":{"solver":"pgs"}}' | ./build/physics_gy
 # 多帧接触表 PNG（固定机位软件光栅，零 SDL3/ImGui）+ 逐帧 CSV 轨迹
 ./build/physics_gym --config samples/physics_gym/configs/render_stack3d_frames.json --render gym_out/render --csv gym_out/csv
 ./build/physics_gym --config samples/physics_gym/configs/render_mpm_contact.json --render gym_out/render
+```
 
 Agent 子命令（面向 Coding Agent 的粗粒度入口，旧开关行为不变；详见 `skills/mobile-physics-gym/SKILL.md`）：
 
@@ -56,6 +61,8 @@ Agent 子命令（面向 Coding Agent 的粗粒度入口，旧开关行为不变
 ./build/physics_gym report --before gym_out/lock --after gym_out/lock_tuned --out gym_out/report.html   # 自包含 Before vs After 报告
 ./build/physics_gym guard --theme samples/themes/lockscreen_badges.json --candidates gym_out/cands --out-dir gym_out/guard --max-iters 5  # 审计优先、迭代上限、提前停止、防退化回退
 ```
+
+```bash
 ./build/physics_gym --config samples/physics_gym/configs/sweep_new_scenes.json --compact   # 新场景 + 求解器扫描
 ```
 
@@ -161,7 +168,7 @@ mobile-physics-cpp/
 │   │   └── src/                       #    scene_runner.cpp（自动定位 assets/models/）
 │   ├── physics_gym/                   #    physics_gym 无头 JSON 评估 CLI（零 SDL3/ImGui，含 configs/ 示例配置）
 │   └── showcase/main.cpp              #    physics_vis 展示程序入口（组装 sample scenes + SDL3/ImGui 后端）
-├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，32 套，含 test_ocean_gerstner、test_sdf_scene、test_curve_vat、test_timestep_budget、test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
+├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，35 套，含 test_ocean_gerstner、test_sdf_scene、test_curve_vat、test_timestep_budget、test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
 ├── assets/models/                     # 5. 纯静态资源：23 个标准 glTF 2.0 .glb（内嵌 256×256 PNG 纹理、UV、法线），不放源码
 ├── tools/generate_glb_assets.py       # 6. 可复现生成全部 23 个标准 .glb 资产的 Python 脚本（纯 Python，无第三方依赖）
 
@@ -179,7 +186,7 @@ mobile-physics-cpp/
 | Scene 20 | `offroad_chassis.glb`、`offroad_wheel.glb`、`road_speedbump.glb`、`speedbump_stripes.glb` | SUV 双色涂装；胎面/胎壁/多辐轮毂；沥青 + 车道白线；黄黑警示条纹减速带 |
 | Scene 21 | `fracture_outer_stone.glb`、`fracture_inner_cut.glb`、`steel_impactor.glb`、`fracture_ground.glb` | 风化花岗岩外表面（mat=0）；橙红晶体新鲜断口（mat=1）；拉丝金属 + 警示铆钉撞击球；石板地面 |
 ├── third_party/                       # 7. 第三方源码：cgltf.h + stb_image.h（仅 extensions/gltf）+ ocornut/imgui v1.91.9b（仅 extensions/renderer）
-└── docs/                              # 8. 文档与实测截图（docs/vis/*.png）
+└── docs/                              # 8. 文档与实测截图（docs/vis/*.png）；docs/research/ 存放 P4 多重网格压力求解调研与独立 PoC
 ```
 
 ## 一键编译与运行

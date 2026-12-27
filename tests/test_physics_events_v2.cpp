@@ -11,6 +11,7 @@
 #include <new>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -155,8 +156,55 @@ void runFracture(ByteStream& out, std::vector<PhysicsEvent>* collected) {
 
 } // namespace
 
+
+void testContactNormalOrientation(TestSuite& t) {
+    // Event pair is stored sorted (bodyA < bodyB). The stored normal must point
+    // from bodyB to bodyA regardless of the manifold's idxA/idxB order.
+    std::vector<RigidBody2D> bodies;
+    bodies.push_back(RigidBody2D::makeCircle(0.5, 1.0, 0.0, 0.0));
+    bodies.push_back(RigidBody2D::makeCircle(0.5, 1.0, 1.0, 0.0));
+    bodies[0].vx = 1.0;
+    bodies[1].vx = -1.0;
+
+    auto emit = [&](int idxA, int idxB, Vec2 n) {
+        PhysicsEventBuffer buf(16, 8, 16);
+        buf.beginStep(bodies, kDt);
+        Contact2D c;
+        c.idxA = idxA;
+        c.idxB = idxB;
+        c.n = n;
+        std::vector<Contact2D> contacts{c};
+        buf.observeContacts(bodies, contacts);
+        PhysicsEvent found{};
+        bool have = false;
+        for (size_t k = 0; k < buf.size(); ++k) {
+            if (buf[k].type == PhysicsEventType::ContactBegin) { found = buf[k]; have = true; }
+        }
+        return std::pair<bool, PhysicsEvent>{have, found};
+    };
+
+    // idxA < idxB: contact normal already points from idxB (body 1) to idxA (body 0): (-1, 0).
+    auto ordered = emit(0, 1, Vec2{-1.0, 0.0});
+    // idxA > idxB: contact normal points from idxB (body 0) to idxA (body 1): (+1, 0).
+    auto swapped = emit(1, 0, Vec2{1.0, 0.0});
+
+    auto pointsBtoA = [](const std::pair<bool, PhysicsEvent>& r) {
+        return r.first && r.second.bodyA == 0 && r.second.bodyB == 1 &&
+               r.second.normal[0] < -0.99 && std::abs(r.second.normal[1]) < 1e-9;
+    };
+    t.check("ContactBegin normal points from bodyB to bodyA when idxA < idxB",
+            pointsBtoA(ordered),
+            "have=" + std::to_string(ordered.first) + " n=(" + fmtDouble(ordered.second.normal[0], 4) + "," +
+                fmtDouble(ordered.second.normal[1], 4) + ")");
+    t.check("ContactBegin normal points from bodyB to bodyA when idxA > idxB",
+            pointsBtoA(swapped),
+            "have=" + std::to_string(swapped.first) + " n=(" + fmtDouble(swapped.second.normal[0], 4) + "," +
+                fmtDouble(swapped.second.normal[1], 4) + ")");
+}
+
 int main() {
     TestSuite t("physics_events_v2");
+    testContactNormalOrientation(t);
 
     // 1. Layout: legacy fields keep their offsets; Collision aliases ContactBegin.
     {

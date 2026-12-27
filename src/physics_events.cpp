@@ -398,8 +398,12 @@ void PhysicsEventBuffer::observeContacts(const std::vector<RigidBody2D>& bodies,
                 fillBodyEvent(e, bodies);
                 e.closingSpeed = bestApproach;
                 if (strongest) {
-                    e.normal[0] = strongest->n.x;
-                    e.normal[1] = strongest->n.y;
+                    // Contact2D::n points from the contact's idxB to its idxA. The event
+                    // stores the pair sorted (bodyA < bodyB) and documents the normal as
+                    // pointing from bodyB to bodyA, so flip it when the contact order differs.
+                    const double nsign = (strongest->idxA == a) ? 1.0 : -1.0;
+                    e.normal[0] = nsign * strongest->n.x;
+                    e.normal[1] = nsign * strongest->n.y;
                     e.normal[2] = 0.0;
                     // Patch radius: half the manifold extent along the tangent, or a
                     // fraction of the smaller body's bounding radius for a single point.
