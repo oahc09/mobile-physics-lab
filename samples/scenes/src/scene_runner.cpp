@@ -1,4 +1,5 @@
 #include "mphys_samples/scene_runner.hpp"
+#include "mphys_samples/coupled_scene_view.hpp"
 
 #include "mphys/cloth.hpp"
 #include "mphys/cloth3d.hpp"
@@ -271,6 +272,7 @@ struct SceneRunner::State {
     // Scene 23 (Theme Rigid2D Lockscreen)
     std::unique_ptr<mphys::ThemeRigid2DWorld> s23Theme;
     int s23ClockId = -1;
+    std::unique_ptr<CoupledSceneView> coupled;
 
     // Textured glTF assets for Scenes 14-21
     TexAsset aPedestal, aWax, aWaveTank, aCliff, aLabDish;
@@ -393,7 +395,7 @@ bool SceneRunner::loadExternalGltf(const std::string& gltfPath) {
 }
 
 void SceneRunner::selectScene(int sceneId) {
-    sceneId_ = (sceneId == 23) ? 23 : std::max(1, std::min(21, sceneId));
+    sceneId_ = (sceneId == 23 || isCoupledSceneId(sceneId)) ? sceneId : std::max(1, std::min(21, sceneId));
     camYawOffset_ = 0.0f;
     camPitchOffset_ = 0.0f;
     reset();
@@ -402,11 +404,12 @@ void SceneRunner::selectScene(int sceneId) {
 
 void SceneRunner::applyUiCommand(const UiCommand& cmd) {
     auto& p = state_->params;
+    if (isCoupledSceneId(sceneId_) && state_->coupled && state_->coupled->apply(cmd)) return;
     switch (cmd.kind) {
         case UiCommandKind::SelectScene:
             if (cmd.intVal >= 1 && cmd.intVal <= 21) selectScene(cmd.intVal);
             else if (cmd.intVal == 22 && state_->extLoaded) { sceneId_ = 22; frame_ = 0; }
-            else if (cmd.intVal == 23) { selectScene(23); }
+            else if (cmd.intVal == 23 || isCoupledSceneId(cmd.intVal)) { selectScene(cmd.intVal); }
             return;
         case UiCommandKind::TogglePause:
             togglePause();
@@ -593,6 +596,11 @@ void SceneRunner::reset() {
         loadTexAsset("fracture_ground.glb", state_->aFracGround);
     }
     frame_ = 0;
+
+    if (isCoupledSceneId(sceneId_)) {
+        if (!state_->coupled) state_->coupled = std::make_unique<CoupledSceneView>();
+        state_->coupled->select(sceneId_);
+    }
 
     // Scene 1
     state_->s1.clear();
@@ -1163,6 +1171,8 @@ void SceneRunner::step(double dt) {
         state_->s21Fracture->step(dt);
     } else if (sceneId_ == 23 && state_->s23Theme) {
         state_->s23Theme->step(dt);
+    } else if (isCoupledSceneId(sceneId_) && state_->coupled) {
+        state_->coupled->step(dt);
     }
 }
 
@@ -3182,6 +3192,8 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
                                " M^3 (CONSERVED) | PEN=" + fmt(state_->s21Fracture->maxGroundPenetration(), 5) + "M", kColBodyLine, 1});
         snap.panels.push_back(std::move(vp));
 
+    } else if (isCoupledSceneId(sceneId_) && state_->coupled) {
+        state_->coupled->buildPanel(snap, bodyY, bodyH, camYawOffset_, camPitchOffset_, showDebug_);
     } else if (sceneId_ == 23 && state_->s23Theme) {
         const auto& world = *state_->s23Theme;
         const auto st = world.computeStats();
@@ -3337,7 +3349,11 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             {19, "19. [Gap2] 2D Force-Field Grass"},
             {20, "20. [Gap3] 480Hz Vehicle Suspension"},
             {21, "21. [Gap4] Nested Rigid Fracture"},
-            {23, "23. [Theme] Lockscreen Rigid2D"}
+            {23, "23. [Theme] Lockscreen Rigid2D"},
+            {24, "24. [Coupled] Rigid-Soft"},
+            {25, "25. [Coupled] Fluid-Solid"},
+            {26, "26. [Coupled] Cloth Contact"},
+            {27, "27. [Coupled] Softbody Recovery"}
         };
         if (state_->extLoaded) {
             ui.scenes.push_back({22, "22. External --gltf Model"});
@@ -3507,6 +3523,8 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             addHeader("h.frcmet", "Live Diagnostics");
             addMetric("m.fact", "Active Bodies", std::to_string(state_->s21Fracture->activeBodyCount()), {74, 222, 128, 255});
             addMetric("m.flf",  "Leaf Shards",   std::to_string(state_->s21Fracture->activeLeafCount()), {125, 211, 252, 255});
+        } else if (isCoupledSceneId(sceneId_) && state_->coupled) {
+            state_->coupled->buildControls(ui);
         } else if (sceneId_ == 23 && state_->s23Theme) {
             const auto st = state_->s23Theme->computeStats();
             addHeader("h.thm", "Theme Rigid2D Lockscreen");

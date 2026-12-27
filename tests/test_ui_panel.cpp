@@ -128,6 +128,26 @@ int main() {
               ", circles=" + std::to_string(snap2.panels[0].circles2D.size()));
     }
 
+    // 7. Coupled scenes 24..27 render and accept interaction commands
+    for (int id = 24; id <= 27; ++id) {
+        mphys_vis::SceneRunner runner;
+        runner.selectScene(id);
+        for (int i = 0; i < 5; ++i) runner.step(1.0 / 60.0);
+        for (const char* a : {"coupled.impulse", "coupled.drag", "coupled.drop"}) {
+            mphys_vis::UiCommand c;
+            c.kind = mphys_vis::UiCommandKind::TriggerAction;
+            c.id = a;
+            runner.applyUiCommand(c);
+            runner.step(1.0 / 60.0);
+        }
+        auto snap = runner.buildSnapshot(1280, 720);
+        bool hasCtl = false;
+        for (const auto& c : snap.uiPanel.controls) hasCtl = hasCtl || c.id == "coupled.impulse";
+        const bool ok = runner.currentScene() == id && snap.panels.size() == 1 &&
+                        !snap.panels[0].texturedMeshes.empty() && hasCtl;
+        check("Scene " + std::to_string(id) + " coupled scene renders and exposes interactions", ok, "");
+    }
+
     std::cout << "UI Panel Contract: " << passed << " / " << total << " PASSED\n";
     return (passed == total) ? 0 : 1;
 }

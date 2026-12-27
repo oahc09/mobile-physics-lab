@@ -391,6 +391,18 @@ void Cloth3DSim::solveExtraColliders(float alpha, float h, bool applyFriction) {
                 t = std::max(0.0f, std::min(1.0f, t));
                 return lerp(velA, velB, t);
             }
+            if (rotationalFriction_) {
+                float qx = cs.target.qx, qy = cs.target.qy, qz = cs.target.qz, qw = cs.target.qw;
+                const float px = cs.prev.qx, py = cs.prev.qy, pz = cs.prev.qz, pw = cs.prev.qw;
+                if (qx * px + qy * py + qz * pz + qw * pw < 0.0f) { qx = -qx; qy = -qy; qz = -qz; qw = -qw; }
+                // dq = target * conj(prev)
+                const V3 d{pw * qx - qw * px - (qy * pz - qz * py),
+                           pw * qy - qw * py - (qz * px - qx * pz),
+                           pw * qz - qw * pz - (qx * py - qy * px)};
+                const V3 omega = d * (2.0f / stepDt);
+                const V3 r = point - V3{pose.ax, pose.ay, pose.az};
+                return velA + cross(omega, r);
+            }
             return velA;
         };
 
@@ -678,10 +690,12 @@ void Cloth3DSim::stepExtended(float dt) {
         }
         if (cfg_.enableCapsule) solveCapsulePushout(p_, capsule_, cfg_.useNeon);
         solveExtraColliders(alpha, h, true);
+        if (extPos_) extPos_(p_, alpha, h);
         applyPins(alpha);
 
         updateVelocities(p_, h, cfg_.useNeon);
         applyContactFrictionVelocity(h);
+        if (extVel_) extVel_(p_, alpha, h);
         applyPins(alpha);
     }
 

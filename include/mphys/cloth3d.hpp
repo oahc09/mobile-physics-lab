@@ -3,6 +3,7 @@
 #include "mphys/simd_neon.hpp"
 #include <algorithm>
 #include <functional>
+#include <utility>
 #include <vector>
 
 namespace mphys {
@@ -200,6 +201,18 @@ public:
     void clearAirCoupling();
     bool airCouplingEnabled() const { return airOn_; }
 
+    // ---- Opt-in external contact (e.g. SDF obstacles) and rotational friction ----
+    // positionFn runs each substep after the built-in colliders, before velocities are
+    // reconstructed; velocityFn runs after the built-in velocity-level friction.
+    using ExternalContactFn = std::function<void(ParticleSoA& p, float alpha, float h)>;
+    void setExternalContact(ExternalContactFn positionFn, ExternalContactFn velocityFn = {}) {
+        extPos_ = std::move(positionFn);
+        extVel_ = std::move(velocityFn);
+        if (extPos_ || extVel_) extended_ = true;
+    }
+    // Include the angular motion of box / sphere colliders in their friction surface velocity.
+    void setRotationalFriction(bool on) { rotationalFriction_ = on; }
+
 private:
     int idx(int r, int c) const { return r * cfg_.cols + c; }
     void solveSelfCollision(float h);
@@ -263,6 +276,9 @@ private:
     bool airOn_ = false;
     ClothAirCoupling air_;
     std::vector<float> velBeforeX_, velBeforeY_, velBeforeZ_;
+    ExternalContactFn extPos_;
+    ExternalContactFn extVel_;
+    bool rotationalFriction_ = false;
 };
 
 } // namespace mphys

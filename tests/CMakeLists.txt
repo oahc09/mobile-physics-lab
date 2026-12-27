@@ -160,3 +160,6 @@ add_mphys_test(test_physics_events_v2 test_physics_events_v2.cpp)
 
 # Audit fixes: AVBD shape dispatch, 3D EPA fallback, 2D SAT containment, capsule axis push-out, NEON NaN checks
 add_mphys_test(test_collision_audit_fixes test_collision_audit_fixes.cpp)
+
+# Coupled interactive scenes: rigid-soft, fluid-solid, cloth contact, softbody recovery
+add_mphys_test(test_coupled_scenes test_coupled_scenes.cpp)

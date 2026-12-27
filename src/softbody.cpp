@@ -356,12 +356,15 @@ void XPBDTetSoftBody::step(double dt, int substeps, int iterations, double gravi
                     pos_[i].y = floorY_;
                 }
             }
+            if (iterHook_ && it + 1 < iterations) iterHook_(pos_, prev, h);
         }
+
+        if (coupling_) coupling_(pos_, prev, h);
 
         for (size_t i = 0; i < n; ++i) {
             if (mesh_.invMass[i] > 0.0) {
                 vel_[i] = (pos_[i] - prev[i]) * (1.0 / h);
-                vel_[i] = vel_[i] * 0.9985;
+                vel_[i] = vel_[i] * retention_;
             }
         }
     }
