@@ -47,6 +47,8 @@ public:
     void step(double dt);
 
     const std::vector<FluidParticle2D>& particles() const { return p_; }
+    // Scripted-scene state access (Physics Gym events). Keep the particle count unchanged.
+    std::vector<FluidParticle2D>& mutableParticles() { return p_; }
     const Fluid2DConfig& config() const { return cfg_; }
 
     // Metrics

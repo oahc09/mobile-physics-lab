@@ -6,6 +6,10 @@ add_library(mphys_ext_gym STATIC
     src/gym_cloth_scarf.cpp
     src/soft_raster.cpp
     src/gym_ui_spring.cpp
+    src/gym_v2_scene.cpp
+    src/gym_v2_sim.cpp
+    src/gym_v2_ops.cpp
+    src/gym_v2_cli.cpp
 )
 add_library(mphys::ext_gym ALIAS mphys_ext_gym)
 

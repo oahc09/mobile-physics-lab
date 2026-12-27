@@ -67,6 +67,8 @@ struct CaptureCtx {
 };
 
 thread_local CaptureCtx* gCap = nullptr;
+struct MemTrajectory { std::string header; std::vector<std::string> rows; };
+thread_local MemTrajectory* gMemTraj = nullptr;
 
 
 bool capWantSnap(int frame) {
@@ -2386,6 +2388,7 @@ Json evaluateConfig(const Json& config, int index, const RunOutputs* outs, Json*
         csvTarget = outs->csvDir;
         cap.csv = true;
     }
+    if (gMemTraj) cap.csv = true;
     if (const Json* co = config.find("csv_out")) {
         if (!co->isString()) throw std::runtime_error("'csv_out' must be a string path");
         csvTarget = co->asString();
@@ -2518,7 +2521,10 @@ Json evaluateConfig(const Json& config, int index, const RunOutputs* outs, Json*
             throw std::runtime_error("cannot write contact sheet '" + path + "'");
         }
     }
-    if (cap.csv) {
+    if (gMemTraj) {
+        gMemTraj->header = cap.csvHeader;
+        gMemTraj->rows = cap.csvRows;
+    } else if (cap.csv) {
         std::string path;
         if (cap.csvDirIsFile) {
             path = csvTarget;
@@ -2541,6 +2547,22 @@ Json evaluateConfig(const Json& config, int index, const RunOutputs* outs, Json*
 
 Json evaluateConfig(const Json& config) {
     return evaluateConfig(config, 0, nullptr, nullptr);
+}
+
+Json evaluateConfigWithTrajectory(const Json& config, std::string& header, std::vector<std::string>& rows) {
+    MemTrajectory t;
+    gMemTraj = &t;
+    Json r;
+    try {
+        r = evaluateConfig(config, 0, nullptr, nullptr);
+    } catch (...) {
+        gMemTraj = nullptr;
+        throw;
+    }
+    gMemTraj = nullptr;
+    header = std::move(t.header);
+    rows = std::move(t.rows);
+    return r;
 }
 
 GymRunResult evaluateDocument(const Json& doc, const RunOutputs& outs) {

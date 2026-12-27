@@ -1,0 +1,56 @@
+{
+  "schema": "mphys.gym.scene/v1",
+  "name": "heavy_stack",
+  "description": "Same stack with deliberately weak solver settings.",
+  "type": "rigid2d",
+  "dt": 0.0166666667,
+  "steps": 120,
+  "seed": 42,
+  "gravity": [
+    0,
+    -9.81,
+    0
+  ],
+  "rigid": {
+    "preset": "stack",
+    "count": 6,
+    "size": 1,
+    "top_mass_ratio": 20
+  },
+  "params": {
+    "solver": "tgs",
+    "substeps": 2,
+    "iterations": 1,
+    "contact_hertz": 15,
+    "friction": 0.5
+  },
+  "events": [
+    {
+      "type": "impulse",
+      "step": 30,
+      "target": "preset3",
+      "impulse": [
+        0.2,
+        0
+      ]
+    },
+    {
+      "type": "wind",
+      "step": 60,
+      "duration": 10,
+      "target": "all",
+      "acceleration": [
+        0.5,
+        0
+      ]
+    }
+  ],
+  "thresholds": {
+    "score": {
+      "min": 0.5
+    },
+    "max_penetration_m": {
+      "max": 0.08
+    }
+  }
+}

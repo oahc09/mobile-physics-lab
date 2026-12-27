@@ -1,0 +1,49 @@
+{
+  "schema": "mphys.gym.scene/v1",
+  "name": "curtain_drag",
+  "type": "cloth",
+  "dt": 0.0166666667,
+  "steps": 90,
+  "seed": 7,
+  "gravity": -9.81,
+  "cloth": {
+    "preset": "curtain",
+    "rows": 8,
+    "cols": 8,
+    "spacing": 0.1
+  },
+  "params": {
+    "substeps": 4,
+    "iterations": 2,
+    "wind": 0.5
+  },
+  "events": [
+    {
+      "type": "drag",
+      "step": 10,
+      "duration": 20,
+      "target": 63,
+      "to": [
+        0.6,
+        1,
+        0.8
+      ],
+      "stiffness": 0.15
+    },
+    {
+      "type": "wind",
+      "step": 40,
+      "duration": 15,
+      "acceleration": [
+        3,
+        0,
+        1
+      ]
+    }
+  ],
+  "thresholds": {
+    "max_stretch_pct": {
+      "max": 15
+    }
+  }
+}

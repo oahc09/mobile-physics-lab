@@ -1,0 +1,38 @@
+{
+  "schema": "mphys.gym.scene/v1",
+  "name": "dam_break",
+  "type": "fluid",
+  "dt": 0.0166666667,
+  "steps": 60,
+  "seed": 5,
+  "gravity": -9.81,
+  "fluid": {
+    "preset": "dam_break",
+    "cols": 8,
+    "rows": 8,
+    "width": 2,
+    "height": 1.6
+  },
+  "params": {
+    "solver": "pbf",
+    "substeps": 2,
+    "iterations": 4
+  },
+  "events": [
+    {
+      "type": "impulse",
+      "step": 20,
+      "target": 40,
+      "radius": 0.2,
+      "impulse": [
+        1,
+        0.5
+      ]
+    }
+  ],
+  "thresholds": {
+    "final_density_error": {
+      "max": 0.15
+    }
+  }
+}

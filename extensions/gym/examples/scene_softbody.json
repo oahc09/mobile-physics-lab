@@ -1,0 +1,54 @@
+{
+  "schema": "mphys.gym.scene/v1",
+  "name": "jelly_drop",
+  "type": "softbody",
+  "dt": 0.0166666667,
+  "steps": 90,
+  "seed": 3,
+  "gravity": -9.81,
+  "softbody": {
+    "preset": "cube",
+    "resolution": 2,
+    "size": 0.6,
+    "drop_height": 0.6,
+    "mass": 8
+  },
+  "params": {
+    "solver": "xpbd",
+    "substeps": 4,
+    "iterations": 4
+  },
+  "events": [
+    {
+      "type": "drop",
+      "step": 50,
+      "target": "all",
+      "position": [
+        0,
+        1,
+        0
+      ],
+      "velocity": [
+        0,
+        -1,
+        0
+      ]
+    },
+    {
+      "type": "impulse",
+      "step": 70,
+      "target": 13,
+      "radius": 0.3,
+      "impulse": [
+        0.5,
+        0,
+        0
+      ]
+    }
+  ],
+  "thresholds": {
+    "max_volume_error_pct": {
+      "max": 30
+    }
+  }
+}

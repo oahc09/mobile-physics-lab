@@ -141,6 +141,19 @@ if(TARGET mphys_ext_gym)
     add_test(NAME test_physics_gym_agent COMMAND test_physics_gym_agent)
 endif()
 
+if(TARGET mphys_ext_gym)
+    add_executable(test_physics_gym_v2 test_physics_gym_v2.cpp)
+    target_link_libraries(test_physics_gym_v2 PRIVATE mphys_ext_gym mphys)
+    target_compile_definitions(test_physics_gym_v2 PRIVATE
+        MPHYS_GYM_BIN="$<TARGET_FILE:physics_gym>"
+        MPHYS_GYM_EXAMPLES="${CMAKE_SOURCE_DIR}/extensions/gym/examples")
+    if(NOT MSVC)
+        target_compile_options(test_physics_gym_v2 PRIVATE -O2 -Wall -Wextra)
+    endif()
+    add_dependencies(test_physics_gym_v2 physics_gym)
+    add_test(NAME test_physics_gym_v2 COMMAND test_physics_gym_v2)
+endif()
+
 # P1 cloth upgrade: tensionOnly, node-level LRA, entrainment / aerodynamic drag
 add_mphys_test(test_cloth_lra_drag test_cloth_lra_drag.cpp)
 add_mphys_test(test_physics_events_v2 test_physics_events_v2.cpp)

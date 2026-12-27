@@ -33,6 +33,8 @@ Json listScenesJson();
 // Evaluate a single config object {"scene": ..., "params": {...}}.
 // Throws std::runtime_error with a human readable message on invalid config.
 Json evaluateConfig(const Json& config);
+// Same as evaluateConfig, also returning the per-frame CSV trajectory in memory (no files written).
+Json evaluateConfigWithTrajectory(const Json& config, std::string& header, std::vector<std::string>& rows);
 
 struct GymRunResult {
     Json report;        // structured JSON report

@@ -1,0 +1,307 @@
+{
+  "kind": "mphys.gym.baseline/v1",
+  "name": "heavy_stack",
+  "run": {
+    "command": "run",
+    "entities": 7,
+    "final_hash": "6e7a11b4f319328f",
+    "finite": true,
+    "frames": [
+      {
+        "exact": "847bf538294922b1",
+        "hash": "438639c214ca5414",
+        "step": 0,
+        "summary": [
+          0.000304949043,
+          3,
+          0,
+          0
+        ]
+      },
+      {
+        "exact": "f4da22347e2ec069",
+        "hash": "f7e53634f0bf3333",
+        "step": 10,
+        "summary": [
+          0.0005813790073,
+          2.986430661,
+          0,
+          0.0003684642682
+        ]
+      },
+      {
+        "exact": "3264744d19630e90",
+        "hash": "ede28a049fd6c8bc",
+        "step": 20,
+        "summary": [
+          0.0005450011672,
+          2.988522793,
+          0,
+          1.067269677e-05
+        ]
+      },
+      {
+        "exact": "6ee3d4dfcb482852",
+        "hash": "701d248209fedac6",
+        "step": 30,
+        "summary": [
+          0.0005629599461,
+          2.988348999,
+          0,
+          1.192926865e-07
+        ]
+      },
+      {
+        "exact": "0ea4b0e4c27bc152",
+        "hash": "29fcc983810003d8",
+        "step": 40,
+        "summary": [
+          0.0008990106069,
+          2.988357167,
+          0,
+          2.370528234e-06
+        ]
+      },
+      {
+        "exact": "118831b041628975",
+        "hash": "2d931c193a84f4b1",
+        "step": 50,
+        "summary": [
+          0.001121653814,
+          2.988357583,
+          0,
+          7.486501238e-07
+        ]
+      },
+      {
+        "exact": "453fbec2f99a4753",
+        "hash": "6b21ef25a38e287a",
+        "step": 60,
+        "summary": [
+          0.001198660737,
+          2.988357309,
+          0,
+          2.205905533e-10
+        ]
+      },
+      {
+        "exact": "a652f1d9620021bf",
+        "hash": "aa703b00f33d5689",
+        "step": 70,
+        "summary": [
+          0.004415608495,
+          2.988361751,
+          0,
+          0.0008428737866
+        ]
+      },
+      {
+        "exact": "6d7ac203d55c43bb",
+        "hash": "6a77858d44d46f69",
+        "step": 80,
+        "summary": [
+          0.008769374192,
+          2.98834831,
+          0,
+          0.0003216899728
+        ]
+      },
+      {
+        "exact": "6c4ec9d9c8d0c517",
+        "hash": "268152c295ca6034",
+        "step": 90,
+        "summary": [
+          0.010663853,
+          2.988337655,
+          0,
+          7.509781055e-06
+        ]
+      },
+      {
+        "exact": "8bf056f8ded7bec4",
+        "hash": "f89f3a1195b8e7e7",
+        "step": 100,
+        "summary": [
+          0.009755447074,
+          2.988338387,
+          0,
+          0.0001405788314
+        ]
+      },
+      {
+        "exact": "5df8ee5ad3eeff62",
+        "hash": "8f37f82da89d0a2c",
+        "step": 110,
+        "summary": [
+          0.00652765727,
+          2.988346693,
+          0,
+          0.000486396236
+        ]
+      },
+      {
+        "exact": "ed0b9fa5ec70ae0f",
+        "hash": "6e7a11b4f319328f",
+        "step": 120,
+        "summary": [
+          0.002032827804,
+          2.988352867,
+          0,
+          0.0006531976117
+        ]
+      }
+    ],
+    "hashing": {
+      "algorithm": "fnv1a64",
+      "interval": 10,
+      "quantum": 1e-05
+    },
+    "kind": "mphys.gym.run/v1",
+    "metrics": {
+      "drift_m": 0.023398945,
+      "energy_ratio": 1,
+      "final_energy": 0.0006531976117,
+      "finite": 1,
+      "jitter": 0.001636661911,
+      "max_penetration_m": 0.0052058375,
+      "max_speed": 0.2628266889,
+      "peak_energy": 0.0160985604,
+      "score": 0.947631333,
+      "stable": 1,
+      "step_time_ms": 0.014762,
+      "step_time_p95_ms": 0.014804
+    },
+    "name": "heavy_stack",
+    "ok": true,
+    "passed": true,
+    "scene": {
+      "description": "Six-box stack with a heavy top box and a scripted side tap.",
+      "dt": 0.0166666667,
+      "events": [
+        {
+          "impulse": [
+            0.2,
+            0,
+            0
+          ],
+          "step": 30,
+          "target": "preset3",
+          "type": "impulse"
+        },
+        {
+          "acceleration": [
+            0.5,
+            0,
+            0
+          ],
+          "duration": 10,
+          "step": 60,
+          "target": "all",
+          "type": "wind"
+        }
+      ],
+      "gravity": [
+        0,
+        -9.81,
+        0
+      ],
+      "name": "heavy_stack",
+      "params": {
+        "contact_hertz": 60,
+        "friction": 0.5,
+        "iterations": 3,
+        "linear_damping": 0,
+        "restitution": 0,
+        "seed_jitter": 0.002,
+        "solver": "tgs",
+        "substeps": 6
+      },
+      "rigid": {
+        "count": 6,
+        "ground": 1,
+        "preset": "stack",
+        "size": 1,
+        "top_mass_ratio": 20
+      },
+      "schema": "mphys.gym.scene/v1",
+      "seed": 42,
+      "steps": 120,
+      "thresholds": {
+        "max_penetration_m": {
+          "max": 0.08
+        },
+        "score": {
+          "min": 0.5
+        }
+      },
+      "type": "rigid2d"
+    },
+    "score": 0.947631333,
+    "tool": "physics_gym",
+    "type": "rigid2d",
+    "violations": []
+  },
+  "scene": {
+    "description": "Six-box stack with a heavy top box and a scripted side tap.",
+    "dt": 0.0166666667,
+    "events": [
+      {
+        "impulse": [
+          0.2,
+          0,
+          0
+        ],
+        "step": 30,
+        "target": "preset3",
+        "type": "impulse"
+      },
+      {
+        "acceleration": [
+          0.5,
+          0,
+          0
+        ],
+        "duration": 10,
+        "step": 60,
+        "target": "all",
+        "type": "wind"
+      }
+    ],
+    "gravity": [
+      0,
+      -9.81,
+      0
+    ],
+    "name": "heavy_stack",
+    "params": {
+      "contact_hertz": 60,
+      "friction": 0.5,
+      "iterations": 3,
+      "linear_damping": 0,
+      "restitution": 0,
+      "seed_jitter": 0.002,
+      "solver": "tgs",
+      "substeps": 6
+    },
+    "rigid": {
+      "count": 6,
+      "ground": 1,
+      "preset": "stack",
+      "size": 1,
+      "top_mass_ratio": 20
+    },
+    "schema": "mphys.gym.scene/v1",
+    "seed": 42,
+    "steps": 120,
+    "thresholds": {
+      "max_penetration_m": {
+        "max": 0.08
+      },
+      "score": {
+        "min": 0.5
+      }
+    },
+    "type": "rigid2d"
+  },
+  "type": "rigid2d"
+}

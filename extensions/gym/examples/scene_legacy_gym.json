@@ -1,0 +1,14 @@
+{
+  "schema": "mphys.gym.scene/v1",
+  "name": "legacy_stack",
+  "type": "gym",
+  "dt": 0.0166666667,
+  "steps": 60,
+  "gym": {
+    "scene": "rigid_stack_2d"
+  },
+  "params": {
+    "solver": "avbd",
+    "mass_ratio": 20
+  }
+}

@@ -86,6 +86,10 @@ public:
     void step(double dt, int substeps = 4, int iterations = 4, double gravityY = -9.81);
 
     const std::vector<Vec3>& positions() const { return pos_; }
+    const std::vector<Vec3>& velocities() const { return vel_; }
+    // Scripted-scene state access (Physics Gym events). Keep the vertex count unchanged.
+    std::vector<Vec3>& mutablePositions() { return pos_; }
+    std::vector<Vec3>& mutableVelocities() { return vel_; }
     const TetMesh3D& mesh() const { return mesh_; }
     double minTetDetF() const;
     double totalVolumeRatio() const;
@@ -111,6 +115,10 @@ public:
     void step(double dt, int substeps = 4, int iterations = 6, double gravityY = -9.81);
 
     const std::vector<Vec3>& positions() const { return pos_; }
+    const std::vector<Vec3>& velocities() const { return vel_; }
+    // Scripted-scene state access (Physics Gym events). Keep the vertex count unchanged.
+    std::vector<Vec3>& mutablePositions() { return pos_; }
+    std::vector<Vec3>& mutableVelocities() { return vel_; }
     const TetMesh3D& mesh() const { return mesh_; }
     int colorCount() const { return static_cast<int>(colorGroups_.size()); }
     double minTetDetF() const;

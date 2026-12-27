@@ -1,0 +1,43 @@
+{
+  "schema": "mphys.gym.search_space/v1",
+  "seed": 11,
+  "explore_fraction": 0.5,
+  "params": {
+    "substeps": {
+      "type": "int",
+      "min": 1,
+      "max": 8
+    },
+    "iterations": {
+      "type": "int",
+      "min": 1,
+      "max": 4
+    },
+    "contact_hertz": {
+      "type": "float",
+      "min": 10,
+      "max": 120,
+      "log": true
+    }
+  },
+  "objective": [
+    {
+      "metric": "score",
+      "weight": 1,
+      "goal": "maximize"
+    },
+    {
+      "metric": "max_penetration_m",
+      "weight": 0.5,
+      "scale": 0.1,
+      "goal": "minimize"
+    }
+  ],
+  "constraints": {
+    "require_stable": true,
+    "max_penetration_m": 0.1,
+    "max_jitter": 1,
+    "max_energy_ratio": 1.5,
+    "max_step_time_ms": 200
+  }
+}

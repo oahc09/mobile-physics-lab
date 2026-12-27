@@ -1,6 +1,6 @@
 ---
 name: mobile-physics-gym
-description: Tune and regress mobile-physics-cpp interactive themes (theme_schema JSON) and physics_gym scenes with a numeric + visual dual-verification loop. Use when adjusting theme configs, checking physics regressions, or comparing before/after simulation results via the physics_gym doctor / inspect / run / report / guard subcommands.
+description: Tune and regress mobile-physics-cpp interactive themes (theme_schema JSON) and physics_gym scenes with a numeric + visual dual-verification loop. Use when adjusting theme configs, checking physics regressions, or comparing before/after simulation results via the physics_gym doctor / inspect / run / report / guard subcommands, and the scene-description loop validate / record / replay / tune / baseline / diff / gate.
 ---
 
 # Mobile Physics Gym — Agent Tuning Loop
@@ -68,3 +68,61 @@ physics_gym guard --theme <baseline.json> --candidates <dir_of_candidate_json> -
 ## Done when
 
 - `doctor` is ok, `inspect` audit passes, the final `run` passes hard metrics (or the budget is exhausted and the best-so-far is reported), and `report.html` shows the verdict with both contact sheets.
+
+## Scene-description loop (v2)
+
+Declarative scenes (`mphys.gym.scene/v1`) drive a reproducible loop: validate, record, tune, diff against a baseline, and gate. Examples live in `extensions/gym/examples/`. Every subcommand prints JSON. Exit codes: 0 ok, 1 invalid input or usage, 2 check failed.
+
+### Scene description and validate
+
+```bash
+physics_gym validate --scene extensions/gym/examples/scene_rigid_stack.json
+physics_gym run --scene extensions/gym/examples/scene_rigid_stack.json --out runs/run.json [--strict] [--keyframe-interval 10]
+```
+
+- `run --scene <path.json>` uses this path. `run --scene <builtin_name> --out-dir <dir>` keeps the legacy behaviour.
+- Fields: `name`, `type` (`rigid2d` | `cloth` | `softbody` | `fluid` | `gym`), `dt`, `steps`, `seed`, `gravity` (number or vector), `params`, `events`, `thresholds`.
+- One layout section per type: `rigid` (`stack`, `pyramid`, `scatter`, `none`, plus optional `bodies`), `cloth` (`curtain`, `sheet`, `drape`), `softbody` (`cube`, `slab`, `beam`), `fluid` (`dam_break`, `pool`, `drop`), `gym` (`{"scene": "<builtin id>"}`, no events).
+- Events: `impulse` (`impulse` in m/s), `drag` (`to`, `duration`, `stiffness`), `wind` (`acceleration`, `duration`), `drop` (`position`, `velocity`). `target` is a body id, an index, or `all`; `radius` widens it.
+- `thresholds`: `{"max_penetration_m": {"max": 0.08}, "score": {"min": 0.5}}`.
+- `validate` lists every schema error with its field path, and on success lists the tunable params and available metrics.
+
+### record and replay
+
+```bash
+physics_gym record --scene scene.json --tape runs/tape.json [--inputs events.json] [--keyframe-interval 1]
+physics_gym replay --tape runs/tape.json --verify [--tolerance 0]
+```
+
+- The tape stores the resolved scene, seed, dt, steps, per-step inputs, FNV-1a hashes of quantized and raw state, and final metrics.
+- `--verify` exits 2 on any hash or metric drift. `--tolerance` accepts bounded drift in the frame summaries and metrics. Timing metrics are excluded.
+
+### tune
+
+```bash
+physics_gym tune --scene scene.json --search-space space.json --budget 30 --out runs/best.json --trace runs/trace.jsonl
+```
+
+- Search space: `params` with `min`/`max` (`int`, `float`, optional `log`) or `values` for choices; `objective` terms (`metric`, `weight`, `scale`, `goal`); `constraints` (`require_stable`, `max_penetration_m`, `max_jitter`, `max_energy_ratio`, `max_step_time_ms`).
+- Seeded Latin-hypercube exploration, then coordinate pattern search. Feasible trials always rank above infeasible ones.
+- `best.json` holds `best_params`, `best_scene`, `before`, `after` and `metric_delta`. Exit 2 when no trial is feasible.
+
+### baseline and diff
+
+```bash
+physics_gym baseline save --scene scene.json --out baseline.json [--keyframe-interval 10]
+physics_gym diff --baseline baseline.json --candidate runs/run.json --out runs/diff.json --md runs/diff.md [--thresholds gate.json] [--strict]
+```
+
+- `--candidate` accepts a run, a baseline, a tape or a tune result.
+- Each metric gets absolute and relative deltas and a status: `IMPROVED`, `UNCHANGED`, `WARN` or `REGRESSED`. `frames` reports mismatched hashes and drift.
+
+### gate
+
+```bash
+physics_gym gate --baseline baseline.json --scene candidate.json [--tape tape.json] [--thresholds gate.json] --out runs/gate.json
+```
+
+- Hard checks: no NaN/Inf, stable simulation, replay determinism when `--tape` is given, no metric regression past tolerance or absolute `min`/`max` (score, penetration, jitter, energy ratio, `step_time_ms`), and the scene's own thresholds.
+- Writes `gate.json` and `gate.md`. `FAIL` exits 2. `guard --baseline ...` is an alias.
+- Timing tolerances are loose by default. Set a `max` on `step_time_ms` for a real CPU budget.
