@@ -1,5 +1,6 @@
 #pragma once
 #include "mphys/math3d.hpp"
+#include "mphys/physics_events.hpp"
 #include <cstdint>
 #include <vector>
 
@@ -102,6 +103,14 @@ public:
 
     void setBreakThresholds(double rootTh, double subTh);
 
+    // Optional physics event sink (P3). When attached, every cluster split emits
+    // FractureCrack (root -> sub-clusters) or FractureShatter (sub-cluster -> leaves)
+    // with persistent node ids, impulse direction, and deterministic rim sites.
+    // nullptr (default) leaves behavior unchanged.
+    void setEventBuffer(PhysicsEventBuffer* sink) { events_ = sink; }
+    PhysicsEventBuffer* eventBuffer() const { return events_; }
+    uint64_t stepCount() const { return stepCount_; }
+
     const NestedFractureConfig& config() const { return cfg_; }
     const std::vector<FractureShard>& shards() const { return shards_; }
     const std::vector<FractureBody>& bodies() const { return bodies_; }
@@ -117,12 +126,15 @@ public:
 private:
     void unbindBody(int bodyIdx, const Vec3& impactPoint, const Vec3& impulse);
     void enforceDebrisBudget();
+    void emitFractureEvent(int bodyIdx, int level, const Vec3& impactPoint, const Vec3& impulse);
 
     NestedFractureConfig cfg_;
     std::vector<FractureShard> shards_;
     std::vector<FractureBody> bodies_;
     FractureProjectile projectile_;
     double maxGroundPen_ = 0.0;
+    PhysicsEventBuffer* events_ = nullptr;
+    uint64_t stepCount_ = 0;
 };
 
 } // namespace mphys

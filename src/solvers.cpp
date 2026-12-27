@@ -670,6 +670,8 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
         }
     }
     finishJointForceStep(bodies, joints, events_);
+    // Contact impulses are known after the solve: complete the ContactBegin records.
+    if (events_) events_->finalizeContacts(bodies, contacts_);
 
     // 4. Update warm-start cache (swap flat tables, zero alloc)
     cacheCurr_.clear();

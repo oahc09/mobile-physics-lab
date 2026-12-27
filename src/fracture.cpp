@@ -351,6 +351,7 @@ void NestedFractureWorld::setBreakThresholds(double rootTh, double subTh) {
 
 void NestedFractureWorld::reset() {
     maxGroundPen_ = 0.0;
+    stepCount_ = 0;
     projectile_ = {};
     shards_ = generatePreFracturedBox(
         cfg_.boxHalfExtents, cfg_.density,
@@ -438,6 +439,7 @@ void NestedFractureWorld::unbindBody(int bodyIdx, const Vec3& impactPoint, const
     auto& parent = bodies_[static_cast<size_t>(bodyIdx)];
     if (!parent.active || parent.childNodeIds.empty()) return;
 
+    if (events_) emitFractureEvent(bodyIdx, parent.level, impactPoint, impulse);
     parent.active = false;
     const Vec3 pPos = parent.pos;
     const Vec3 pVel = parent.vel;
@@ -491,6 +493,20 @@ void NestedFractureWorld::unbindBody(int bodyIdx, const Vec3& impactPoint, const
     enforceDebrisBudget();
 }
 
+// Persistent ids: incident_a = broken cluster nodeId (stable across body reordering),
+// incident_b = the projectile that delivered the impulse.
+void NestedFractureWorld::emitFractureEvent(int bodyIdx, int level, const Vec3& impactPoint, const Vec3& impulse) {
+    const auto& b = bodies_[static_cast<size_t>(bodyIdx)];
+    const double pos[3] = {impactPoint.x, impactPoint.y, impactPoint.z};
+    const double mag = impulse.len();
+    Vec3 dir = mag > 1e-12 ? impulse / mag : Vec3{0.0, 1.0, 0.0};
+    const double nrm[3] = {dir.x, dir.y, dir.z};
+    events_->setStepId(stepCount_);
+    events_->setTime(static_cast<double>(stepCount_));
+    events_->emitFracture(static_cast<uint64_t>(std::max(0, b.nodeId)), kFractureProjectileIncident, level,
+                          pos, nrm, mag, -1.0, 0.0, 0.5 * b.proxy.boundingRadius);
+}
+
 void NestedFractureWorld::enforceDebrisBudget() {
     std::vector<int> leaves;
     for (int i = 0; i < static_cast<int>(bodies_.size()); ++i) {
@@ -533,6 +549,7 @@ void NestedFractureWorld::applyImpactImpulse(int bodyIdx, const Vec3& worldPoint
 }
 
 void NestedFractureWorld::step(double dt) {
+    ++stepCount_;
     // 1. Advance projectile & test impact against active bodies' convex hull proxies
     if (projectile_.active) {
         projectile_.vel.y -= cfg_.gravity * 0.25 * dt; // fast flat-trajectory cannonball

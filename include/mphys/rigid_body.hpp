@@ -61,6 +61,10 @@ struct RigidBody2D {
     double sleepTimer = 0.0;
     int islandId = -1;
 
+    // Optional persistent identity for physics events (P3). < 0 means unassigned:
+    // events then report the array index. Travels with the body when reordered.
+    int64_t persistentId = -1;
+
     // AVBD helper state
     double pvx = 0.0;
     double pvy = 0.0;
