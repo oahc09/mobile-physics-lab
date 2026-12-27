@@ -1,6 +1,6 @@
 # Samples: algorithm / business demo scenes + the physics_vis showcase entry.
 # mphys_sample_scenes links ONLY mphys + mphys_ext_gltf + renderer contract (NO SDL3, NO ImGui).
-add_library(mphys_sample_scenes STATIC scenes/src/scene_runner.cpp)
+add_library(mphys_sample_scenes STATIC scenes/src/scene_runner.cpp scenes/src/coupled_scene_view.cpp)
 add_library(mphys::sample_scenes ALIAS mphys_sample_scenes)
 target_include_directories(mphys_sample_scenes PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/scenes/include

@@ -32,6 +32,13 @@ public:
     const std::vector<double>& height() const { return h_; }
     const ShallowWaterConfig& config() const { return cfg_; }
 
+    // Cell-centred depth-averaged velocity (x, y) of cell (x, y); clamped to the grid.
+    Vec2 cellVelocity(int x, int y) const;
+    // Add depth-averaged momentum (hu, hv) to one cell. Out-of-range cells are ignored.
+    void addMomentum(int x, int y, double dhu, double dhv);
+    // Add a height increment to one cell (used for volume displacement).
+    void addHeight(int x, int y, double dh);
+
     double totalVolume() const;
     double maxHeightDeviation() const;
     bool hasNaN() const;

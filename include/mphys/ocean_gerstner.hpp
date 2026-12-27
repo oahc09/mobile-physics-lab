@@ -95,6 +95,7 @@ struct OceanWindowConfig {
     double baseDepth = 1.0;
     double edgeFade = 0.2;      // fraction of window width used for edge fade
     double damping = 0.995;
+    bool includeLocalFlow = false; // add the windowed shallow-water velocity to evalHeightAtXZ
 };
 
 class OceanLayeredSurface {
@@ -115,6 +116,8 @@ public:
     double windowWeight(double worldX, double worldZ) const;
     // Windowed shallow-water deviation (bilinear), 0 outside.
     double localDeviation(double worldX, double worldZ) const;
+    // Windowed shallow-water velocity in world (x, 0, z), 0 outside.
+    Vec3 localFlow(double worldX, double worldZ) const;
 
     OceanHeightSample evalHeightAtXZ(double worldX, double worldZ, double t) const;
     OceanHeightSample evalHeightAtXZ(double worldX, double worldZ) const { return evalHeightAtXZ(worldX, worldZ, time_); }

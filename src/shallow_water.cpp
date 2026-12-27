@@ -158,6 +158,25 @@ void ShallowWater2D::step(double dt) {
     hv_.swap(hvNext_);
 }
 
+Vec2 ShallowWater2D::cellVelocity(int x, int y) const {
+    const int c = idx(std::clamp(x, 0, cfg_.nx - 1), std::clamp(y, 0, cfg_.ny - 1));
+    const double h = std::max(h_[c], 1e-6);
+    return {hu_[c] / h, hv_[c] / h};
+}
+
+void ShallowWater2D::addMomentum(int x, int y, double dhu, double dhv) {
+    if (x < 0 || y < 0 || x >= cfg_.nx || y >= cfg_.ny) return;
+    const int c = idx(x, y);
+    hu_[c] += dhu;
+    hv_[c] += dhv;
+}
+
+void ShallowWater2D::addHeight(int x, int y, double dh) {
+    if (x < 0 || y < 0 || x >= cfg_.nx || y >= cfg_.ny) return;
+    const int c = idx(x, y);
+    h_[c] = std::max(0.05, h_[c] + dh);
+}
+
 double ShallowWater2D::totalVolume() const {
     double sum = 0.0;
     const double cellArea = cfg_.dx * cfg_.dx;

@@ -230,9 +230,19 @@ double OceanLayeredSurface::localDeviation(double worldX, double worldZ) const {
     return windowWeight(worldX, worldZ) * sampleDeviation(worldX, worldZ);
 }
 
+Vec3 OceanLayeredSurface::localFlow(double worldX, double worldZ) const {
+    const double w = windowWeight(worldX, worldZ);
+    if (w <= 0.0) return {0, 0, 0};
+    const int ix = static_cast<int>(std::lround((worldX - win_.originX) / win_.dx));
+    const int iz = static_cast<int>(std::lround((worldZ - win_.originZ) / win_.dx));
+    const Vec2 v = sw_.cellVelocity(ix, iz);
+    return {v.x * w, 0.0, v.y * w};
+}
+
 OceanHeightSample OceanLayeredSurface::evalHeightAtXZ(double worldX, double worldZ, double t) const {
     OceanHeightSample s = ocean_.evalHeightAtXZ(worldX, worldZ, t);
     s.height += localDeviation(worldX, worldZ);
+    if (win_.includeLocalFlow) s.velocity = s.velocity + localFlow(worldX, worldZ);
     return s;
 }
 

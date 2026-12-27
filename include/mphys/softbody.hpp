@@ -1,6 +1,8 @@
 #pragma once
 
 #include "mphys/math3d.hpp"
+#include <functional>
+#include <utility>
 #include <vector>
 
 namespace mphys {
@@ -91,6 +93,20 @@ public:
     double totalVolumeRatio() const;
     double centerOfMassY() const;
 
+    // ---- Opt-in coupling hooks. Untouched, step() follows the legacy path exactly. ----
+    // Called once per substep after the elastic constraints and before velocities are
+    // reconstructed, so position corrections made here become velocity changes.
+    using CouplingFn = std::function<void(std::vector<Vec3>& pos, const std::vector<Vec3>& prev, double h)>;
+    void setCouplingHook(CouplingFn fn) { coupling_ = std::move(fn); }
+    // Optional hook run after every solver iteration except the last, interleaving
+    // contact with the elastic constraints.
+    void setIterationHook(CouplingFn fn) { iterHook_ = std::move(fn); }
+    void setVelocityRetention(double r) { retention_ = r; }
+    std::vector<Vec3>& mutablePositions() { return pos_; }
+    const std::vector<Vec3>& velocities() const { return vel_; }
+    std::vector<Vec3>& mutableVelocities() { return vel_; }
+    void setInvMass(int i, double w) { mesh_.invMass[static_cast<size_t>(i)] = w; }
+
 private:
     TetMesh3D mesh_;
     std::vector<Vec3> pos_;
@@ -98,6 +114,9 @@ private:
     double edgeCompliance_ = 1e-4;
     double volCompliance_ = 1e-5;
     double floorY_ = 0.0;
+    double retention_ = 0.9985;
+    CouplingFn coupling_;
+    CouplingFn iterHook_;
 };
 
 // --- VBD 3D Tetrahedral Soft Body (Vertex Block Descent: 3x3 Local Newton + Graph Coloring) ---

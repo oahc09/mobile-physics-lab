@@ -83,6 +83,7 @@ add_library(mphys STATIC
     src/physics_events.cpp
     src/metaball2d.cpp
     src/theme_3d.cpp
+    src/coupled_scenes.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
 set_target_properties(mphys PROPERTIES POSITION_INDEPENDENT_CODE ON)
