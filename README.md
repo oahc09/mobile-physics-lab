@@ -1,7 +1,7 @@
 # Mobile Physics Simulation Theory Verification (C++17)
 
 面向移动端物理仿真的 **零第三方依赖 C++17 完整理论验证、ARM NEON SIMD 向量化、2D/3D 柔体流体与解耦 SDL3 可视化工程**。  
-工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**35 套独立 `ctest` 测试、`physics_verify` 87 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
+工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**36 套独立 `ctest` 测试、`physics_verify` 87 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
 
 ## 全书算法 100% 覆盖对照表
 
@@ -168,7 +168,7 @@ mobile-physics-cpp/
 │   │   └── src/                       #    scene_runner.cpp（自动定位 assets/models/）
 │   ├── physics_gym/                   #    physics_gym 无头 JSON 评估 CLI（零 SDL3/ImGui，含 configs/ 示例配置）
 │   └── showcase/main.cpp              #    physics_vis 展示程序入口（组装 sample scenes + SDL3/ImGui 后端）
-├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，35 套，含 test_ocean_gerstner、test_sdf_scene、test_curve_vat、test_timestep_budget、test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
+├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，36 套，含 test_ocean_gerstner、test_sdf_scene、test_curve_vat、test_timestep_budget、test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
 ├── assets/models/                     # 5. 纯静态资源：23 个标准 glTF 2.0 .glb（内嵌 256×256 PNG 纹理、UV、法线），不放源码
 ├── tools/generate_glb_assets.py       # 6. 可复现生成全部 23 个标准 .glb 资产的 Python 脚本（纯 Python，无第三方依赖）
 

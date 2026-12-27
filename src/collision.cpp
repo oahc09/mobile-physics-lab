@@ -203,6 +203,7 @@ CollisionResult satCollide(const ConvexPoly2D& A, const ConvexPoly2D& B) {
     CollisionResult res;
     double minOverlap = std::numeric_limits<double>::infinity();
     Vec2 bestAxis{0.0, 0.0};
+    bool axisOriented = false;
 
     auto project = [](const ConvexPoly2D& poly, const Vec2& axis, double& outMin, double& outMax) {
         outMin = std::numeric_limits<double>::infinity();
@@ -229,9 +230,26 @@ CollisionResult satCollide(const ConvexPoly2D& A, const ConvexPoly2D& B) {
             if (overlap <= 0.0) {
                 return false; // Separating axis
             }
-            if (overlap < minOverlap) {
-                minOverlap = overlap;
-                bestAxis = axis;
+            // Minimum translation of B along this axis. The intersection length
+            // underestimates the separation when one interval fully contains the
+            // other; the true distance is the shorter of the two exit shifts:
+            //   +axis: maxA - minB,   -axis: maxB - minA.
+            // For a proper partial overlap this equals the intersection length.
+            const double sepPos = maxA - minB;
+            const double sepNeg = maxB - minA;
+            const double sep = std::min(sepPos, sepNeg);
+            if (sep < minOverlap) {
+                minOverlap = sep;
+                if (sepPos < sepNeg) {
+                    bestAxis = axis;       // push B along +axis
+                    axisOriented = true;
+                } else if (sepNeg < sepPos) {
+                    bestAxis = -axis;      // push B along -axis
+                    axisOriented = true;
+                } else {
+                    bestAxis = axis;       // tie: orient by centroids below
+                    axisOriented = false;
+                }
             }
         }
         return true;
@@ -241,8 +259,9 @@ CollisionResult satCollide(const ConvexPoly2D& A, const ConvexPoly2D& B) {
         return res;
     }
 
-    // Orient normal from A to B
-    if (bestAxis.dot(B.centroid() - A.centroid()) < 0.0) {
+    // Orient normal from A to B. When the shorter exit direction was unique it
+    // is already encoded in bestAxis; only a tie falls back to the centroids.
+    if (!axisOriented && bestAxis.dot(B.centroid() - A.centroid()) < 0.0) {
         bestAxis = -bestAxis;
     }
     res.colliding = true;

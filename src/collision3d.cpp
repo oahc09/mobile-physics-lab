@@ -152,6 +152,92 @@ EPAFace makeFace(const std::vector<Vec3>& verts, int a, int b, int c, const Vec3
     return {a, b, c, n, d};
 }
 
+// Fallback when EPA cannot finish: GJK has already proven intersection.
+CollisionResult3D degenerateOverlap(const ConvexShape3D& A, const ConvexShape3D& B) {
+    CollisionResult3D res;
+    res.colliding = true;
+    Vec3 n = B.center() - A.center();
+    const double l = n.len();
+    n = (l > 1e-12) ? n / l : Vec3{1.0, 0.0, 0.0};
+    res.normal = n;
+    const double depth = minkowskiSupport3D(A, B, n).dot(n);
+    res.depth = (std::isfinite(depth) && depth > 0.0) ? depth : 1e-9;
+    return res;
+}
+
+CollisionResult3D bestFaceResult(const std::vector<EPAFace>& faces,
+                                 const ConvexShape3D& A, const ConvexShape3D& B) {
+    int bestIdx = -1;
+    double bestDist = std::numeric_limits<double>::infinity();
+    int bestNonNeg = -1;
+    double bestNonNegDist = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < static_cast<int>(faces.size()); ++i) {
+        const double d = faces[i].dist;
+        if (!std::isfinite(d)) continue;
+        if (d < bestDist) { bestDist = d; bestIdx = i; }
+        if (d >= -1e-9 && d < bestNonNegDist) { bestNonNegDist = d; bestNonNeg = i; }
+    }
+    const int use = (bestNonNeg >= 0) ? bestNonNeg : bestIdx;
+    if (use < 0) return degenerateOverlap(A, B);
+
+    CollisionResult3D res;
+    res.colliding = true;
+    Vec3 n = faces[use].normal;
+    const double nl = n.len();
+    if (nl > 1e-12 && std::isfinite(nl)) {
+        n = n / nl;
+    } else {
+        n = B.center() - A.center();
+        const double cl = n.len();
+        n = (cl > 1e-12) ? n / cl : Vec3{1.0, 0.0, 0.0};
+    }
+    res.normal = n;
+    double depth = faces[use].dist;
+
+    // The closest polytope face is only a lower bound. On smooth shapes the
+    // iteration cap can leave that bound loose and the face normal tilted.
+    // Penetration depth is min over unit directions of h(u) = support(u)·u
+    // (origin inside the Minkowski difference). Descend h from the face normal.
+    Vec3 u = n;
+    double h = minkowskiSupport3D(A, B, u).dot(u);
+    if (std::isfinite(h)) {
+        const double steps[7] = {0.5, 0.25, 0.1, 0.02, 0.005, 0.001, 0.0002};
+        for (int it = 0; it < 200; ++it) {
+            Vec3 w = minkowskiSupport3D(A, B, u);
+            const double wu = w.dot(u);
+            Vec3 g = w - u * wu;
+            const double gl = g.len();
+            if (!(gl > 1e-12)) break;
+            bool improved = false;
+            for (double alpha : steps) {
+                Vec3 cand = u - g * alpha;
+                const double cl = cand.len();
+                if (!(cl > 1e-12)) continue;
+                cand = cand / cl;
+                const double hc = minkowskiSupport3D(A, B, cand).dot(cand);
+                if (std::isfinite(hc) && hc < h - 1e-15) {
+                    u = cand;
+                    h = hc;
+                    improved = true;
+                    break;
+                }
+            }
+            if (!improved) break;
+        }
+    }
+
+    if (std::isfinite(h) && h > 0.0) {
+        depth = h;
+        n = u;
+        res.normal = n;
+    } else if (!std::isfinite(depth) || depth <= 0.0) {
+        depth = minkowskiSupport3D(A, B, n).dot(n);
+    }
+    if (!std::isfinite(depth) || depth <= 0.0) depth = 1e-9;
+    res.depth = depth;
+    return res;
+}
+
 } // namespace
 
 bool gjkIntersect3D(const ConvexShape3D& A, const ConvexShape3D& B,
@@ -209,7 +295,12 @@ CollisionResult3D gjkEpaCollide3D(const ConvexShape3D& A, const ConvexShape3D& B
         }
         if (!dup) verts.push_back(cand);
     }
-    if (verts.size() < 4) return res;
+    if (verts.size() < 4) {
+        // GJK already proved intersection, but the Minkowski difference is
+        // degenerate (fewer than 4 affinely independent support points), so EPA
+        // cannot build a polytope. Still report the overlap.
+        return degenerateOverlap(A, B);
+    }
 
     Vec3 interior = (verts[0] + verts[1] + verts[2] + verts[3]) * 0.25;
     std::vector<EPAFace> faces;
@@ -239,6 +330,16 @@ CollisionResult3D gjkEpaCollide3D(const ConvexShape3D& A, const ConvexShape3D& B
             res.depth = std::max(0.0, minDist);
             res.normal = bestNormal;
             return res;
+        }
+
+        // A support point that is already a polytope vertex cannot expand the
+        // hull (curved shapes repeat vertices once the face is nearly tangent).
+        bool duplicate = false;
+        for (const auto& v : verts) {
+            if ((v - sup).lenSq() < 1e-14) { duplicate = true; break; }
+        }
+        if (duplicate) {
+            return bestFaceResult(faces, A, B);
         }
 
         int newIdx = static_cast<int>(verts.size());
@@ -280,7 +381,11 @@ CollisionResult3D gjkEpaCollide3D(const ConvexShape3D& A, const ConvexShape3D& B
         faces = std::move(kept);
     }
 
-    return res;
+    // Iteration cap reached (typical for smooth shapes: the polytope keeps
+    // growing while sDist - minDist stays above the absolute tolerance).
+    // GJK proved the shapes intersect, so return the closest polytope face
+    // instead of falsely reporting separation.
+    return bestFaceResult(faces, A, B);
 }
 
 

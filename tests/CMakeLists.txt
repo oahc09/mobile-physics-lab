@@ -144,3 +144,6 @@ endif()
 # P1 cloth upgrade: tensionOnly, node-level LRA, entrainment / aerodynamic drag
 add_mphys_test(test_cloth_lra_drag test_cloth_lra_drag.cpp)
 add_mphys_test(test_physics_events_v2 test_physics_events_v2.cpp)
+
+# Audit fixes: AVBD shape dispatch, 3D EPA fallback, 2D SAT containment, capsule axis push-out, NEON NaN checks
+add_mphys_test(test_collision_audit_fixes test_collision_audit_fixes.cpp)

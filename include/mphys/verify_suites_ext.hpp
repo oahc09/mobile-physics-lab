@@ -10,6 +10,7 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <string>
 #include <vector>
 
 namespace mphys {
@@ -20,7 +21,12 @@ inline void runNeonSuite(TestSuite& suite) {
     std::cout << "====================================================================\n";
     std::cout << "  Compile target: " << (kHasArmNeon ? "ARM64/NEON Hardware Intrinsics ACTIVE (<arm_neon.h>)"
                                                    : "Non-ARM Host (Scalar fallback active; cross-compile arm64-v8a for NEON)")
-              << "\n\n";
+              << "\n";
+    if (kHasArmNeon) {
+        std::cout << "  [INFO] backend=ARM-NEON\n\n";
+    } else {
+        std::cout << "  [INFO] backend=scalar-fallback (non-ARM host; real NEON requires arm64 target)\n\n";
+    }
 
     Capsule3Df cap{-0.8f, 0.85f, 0.20f, 0.8f, 1.05f, 0.35f, 0.25f};
 
@@ -55,6 +61,7 @@ inline void runNeonSuite(TestSuite& suite) {
 
         double maxPosDiff = 0.0;
         double maxVelDiff = 0.0;
+        bool finiteDiff = true;
         const auto& pS = simS.particles();
         const auto& pN = simN.particles();
         for (int i = 0; i < pS.count; ++i) {
@@ -66,15 +73,19 @@ inline void runNeonSuite(TestSuite& suite) {
                 double(pS.vx[i] - pN.vx[i]) * (pS.vx[i] - pN.vx[i]) +
                 double(pS.vy[i] - pN.vy[i]) * (pS.vy[i] - pN.vy[i]) +
                 double(pS.vz[i] - pN.vz[i]) * (pS.vz[i] - pN.vz[i]));
+            // NaN compares false against '>', so a plain max would silently drop it.
+            if (!std::isfinite(dp) || !std::isfinite(dv)) finiteDiff = false;
             if (dp > maxPosDiff) maxPosDiff = dp;
             if (dv > maxVelDiff) maxVelDiff = dv;
         }
-        return std::tuple<double, double, double, double, double>{
-            usScalar, usNeon, maxPosDiff, maxVelDiff, simN.maxCapsulePenetration()};
+        const double pen = simN.maxCapsulePenetration();
+        if (!std::isfinite(pen)) finiteDiff = false;
+        return std::tuple<double, double, double, double, double, bool>{
+            usScalar, usNeon, maxPosDiff, maxVelDiff, pen, finiteDiff};
     };
 
-    auto [s1024, n1024, dp1024, dv1024, pen1024] = benchGrid(32, 60);
-    auto [s4096, n4096, dp4096, dv4096, pen4096] = benchGrid(64, 20);
+    auto [s1024, n1024, dp1024, dv1024, pen1024, fin1024] = benchGrid(32, 60);
+    auto [s4096, n4096, dp4096, dv4096, pen4096, fin4096] = benchGrid(64, 20);
 
     std::cout << "  " << std::left << std::setw(18) << "SoA Grid Size"
               << std::setw(14) << "Scalar (us)"
@@ -96,16 +107,21 @@ inline void runNeonSuite(TestSuite& suite) {
               << std::setw(14) << fmtDouble(dp4096, 7)
               << fmtDouble(pen4096, 7) << "\n\n";
 
-    suite.check("SoA 1024-vertex NEON vs Scalar numerical equivalence (pos diff < 1e-4)",
-                dp1024 < 1e-4 && dv1024 < 1e-2,
+    const char* pairName = kHasArmNeon ? "NEON vs Scalar" : "scalar-fallback vs Scalar";
+    suite.check(std::string("SoA 1024-vertex ") + pairName + " numerical equivalence (pos diff < 1e-4)",
+                fin1024 && std::isfinite(dp1024) && dp1024 <= 1e-4 &&
+                    std::isfinite(dv1024) && dv1024 <= 1e-2,
                 "maxPosDiff=" + fmtDouble(dp1024, 7) + " maxVelDiff=" + fmtDouble(dv1024, 6));
 
-    suite.check("SoA 4096-vertex NEON vs Scalar numerical equivalence (pos diff < 1e-4)",
-                dp4096 < 1e-4 && dv4096 < 1e-2,
+    suite.check(std::string("SoA 4096-vertex ") + pairName + " numerical equivalence (pos diff < 1e-4)",
+                fin4096 && std::isfinite(dp4096) && dp4096 <= 1e-4 &&
+                    std::isfinite(dv4096) && dv4096 <= 1e-2,
                 "maxPosDiff=" + fmtDouble(dp4096, 7));
 
-    suite.check("SoA NEON batch capsule push-out achieves zero penetration (< 1e-5)",
-                pen1024 < 1e-5 && pen4096 < 1e-5,
+    suite.check(std::string("SoA ") + (kHasArmNeon ? "NEON" : "scalar-fallback") +
+                    " batch capsule push-out achieves zero penetration (< 1e-5)",
+                fin1024 && fin4096 && std::isfinite(pen1024) && pen1024 <= 1e-5 &&
+                    std::isfinite(pen4096) && pen4096 <= 1e-5,
                 "pen1024=" + fmtDouble(pen1024, 7) + " pen4096=" + fmtDouble(pen4096, 7));
 }
 

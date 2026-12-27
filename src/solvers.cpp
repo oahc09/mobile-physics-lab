@@ -1023,7 +1023,7 @@ void AVBDSolver::substep(std::vector<RigidBody2D>& bodies,
             double rr = std::hypot(A.hx, A.hy) + std::hypot(B.hx, B.hy) + 0.05;
             if (dx * dx + dy * dy > rr * rr) continue;
 
-            auto raw = collideBoxes(i, A, j, B);
+            auto raw = collideBodies(i, A, j, B);
             if (!raw.empty()) {
                 std::pair<int, int> key{i, j};
                 auto it = manifolds_.find(key);

@@ -122,6 +122,33 @@ void solveDistanceBatchScalar(ParticleSoA& p, DistBatchSoA& batch, float invDt2)
     }
 }
 
+
+// Deterministic unit normal perpendicular to the capsule axis, used when a
+// particle lies on the centerline and the radial direction is undefined.
+void capsuleAxisFallbackNormal(float abx, float aby, float abz,
+                               float& nx, float& ny, float& nz) {
+    const float abLenSq = abx * abx + aby * aby + abz * abz;
+    if (!(abLenSq > 1e-12f)) {
+        nx = 0.0f; ny = 1.0f; nz = 0.0f;
+        return;
+    }
+    const float invLen = 1.0f / std::sqrt(abLenSq);
+    const float ux = abx * invLen, uy = aby * invLen, uz = abz * invLen;
+    // cross(axis, ref). ref = +X unless the axis is nearly parallel to X.
+    float cx, cy, cz;
+    if (std::fabs(ux) < 0.9f) {
+        cx = 0.0f; cy = uz; cz = -uy;          // axis x (1,0,0)
+    } else {
+        cx = -uz; cy = 0.0f; cz = ux;          // axis x (0,1,0)
+    }
+    const float cl = std::sqrt(cx * cx + cy * cy + cz * cz);
+    if (cl > 1e-12f) {
+        nx = cx / cl; ny = cy / cl; nz = cz / cl;
+    } else {
+        nx = 0.0f; ny = 1.0f; nz = 0.0f;
+    }
+}
+
 void solveCapsulePushoutScalar(ParticleSoA& p, const Capsule3Df& cap) {
     const float abx = cap.bx - cap.ax;
     const float aby = cap.by - cap.ay;
@@ -153,7 +180,11 @@ void solveCapsulePushoutScalar(ParticleSoA& p, const Capsule3Df& cap) {
                 p.py[i] = qy + dy * scale;
                 p.pz[i] = qz + dz * scale;
             } else {
-                p.pz[i] = qz + cap.radius;
+                float nx, ny, nz;
+                capsuleAxisFallbackNormal(abx, aby, abz, nx, ny, nz);
+                p.px[i] = qx + nx * cap.radius;
+                p.py[i] = qy + ny * cap.radius;
+                p.pz[i] = qz + nz * cap.radius;
             }
         }
     }
@@ -340,6 +371,12 @@ void solveCapsulePushoutNeon(ParticleSoA& p, const Capsule3Df& cap) {
     const float32x4_t vOne  = vdupq_n_f32(1.0f);
     const float32x4_t vEps  = vdupq_n_f32(1e-12f);
 
+    float fnx, fny, fnz;
+    capsuleAxisFallbackNormal(abx, aby, abz, fnx, fny, fnz);
+    const float32x4_t vFx = vdupq_n_f32(fnx);
+    const float32x4_t vFy = vdupq_n_f32(fny);
+    const float32x4_t vFz = vdupq_n_f32(fnz);
+
     for (int i = 0; i < p.paddedCount; i += 4) {
         float32x4_t im = vld1q_f32(&p.invM[i]);
         uint32x4_t dynMask = vcgtq_f32(im, vZero);
@@ -368,9 +405,9 @@ void solveCapsulePushoutNeon(ParticleSoA& p, const Capsule3Df& cap) {
         uint32x4_t nonDeg = vcgtq_f32(dSq, vEps);
 
         float32x4_t scale = vmulq_f32(vR, neonFastRsqrt(vmaxq_f32(dSq, vEps)));
-        float32x4_t pxOut = vbslq_f32(nonDeg, vmlaq_f32(qx, dx, scale), qx);
-        float32x4_t pyOut = vbslq_f32(nonDeg, vmlaq_f32(qy, dy, scale), qy);
-        float32x4_t pzOut = vbslq_f32(nonDeg, vmlaq_f32(qz, dz, scale), vaddq_f32(qz, vR));
+        float32x4_t pxOut = vbslq_f32(nonDeg, vmlaq_f32(qx, dx, scale), vmlaq_f32(qx, vFx, vR));
+        float32x4_t pyOut = vbslq_f32(nonDeg, vmlaq_f32(qy, dy, scale), vmlaq_f32(qy, vFy, vR));
+        float32x4_t pzOut = vbslq_f32(nonDeg, vmlaq_f32(qz, dz, scale), vmlaq_f32(qz, vFz, vR));
 
         vst1q_f32(&p.px[i], vbslq_f32(inside, pxOut, x));
         vst1q_f32(&p.py[i], vbslq_f32(inside, pyOut, y));

@@ -68,6 +68,20 @@ ClothCollider3D interpolatePose(const ClothCollider3D& a, const ClothCollider3D&
     return o;
 }
 
+
+// Unit normal perpendicular to a capsule axis. Used when the query point lies
+// on the centerline, where the radial direction is undefined. A +Z fallback
+// would stay inside a capsule whose axis has a Z component.
+V3 capsuleAxisFallbackNormal(V3 ab) {
+    const float ab2 = dot(ab, ab);
+    if (!(ab2 > 1e-12f)) return {0, 1, 0};
+    const float inv = 1.0f / std::sqrt(ab2);
+    const V3 u = ab * inv;
+    V3 c = (std::fabs(u.x) < 0.9f) ? cross(u, V3{1, 0, 0}) : cross(u, V3{0, 1, 0});
+    const float cl = len(c);
+    return (cl > 1e-12f) ? c * (1.0f / cl) : V3{0, 1, 0};
+}
+
 Query queryCollider(const ClothCollider3D& c, V3 p) {
     Query r;
     const float th = c.thickness;
@@ -90,7 +104,7 @@ Query queryCollider(const ClothCollider3D& c, V3 p) {
         const V3 qc = a + ab * t;
         const V3 d = p - qc;
         const float dl = len(d);
-        r.n = (dl > 1e-8f) ? d * (1.0f / dl) : V3{0, 0, 1};
+        r.n = (dl > 1e-8f) ? d * (1.0f / dl) : capsuleAxisFallbackNormal(ab);
         r.sd = dl - c.radius - th;
         r.q = qc + r.n * (c.radius + th);
         break;
@@ -411,7 +425,7 @@ void Cloth3DSim::solveExtraColliders(float alpha, float h, bool applyFriction) {
                 closestSegmentSegment(a, b, V3{pose.ax, pose.ay, pose.az}, V3{pose.bx, pose.by, pose.bz}, s, t, c1, c2);
                 const V3 d = c1 - c2;
                 const float dl = len(d);
-                nrm = (dl > 1e-8f) ? d * (1.0f / dl) : V3{0, 0, 1};
+                nrm = (dl > 1e-8f) ? d * (1.0f / dl) : capsuleAxisFallbackNormal(V3{pose.bx - pose.ax, pose.by - pose.ay, pose.bz - pose.az});
                 sd = dl - pose.radius - pose.thickness;
                 contact = c2;
             } else if (pose.type == ClothColliderType::Sphere) {
