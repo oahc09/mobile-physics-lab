@@ -168,6 +168,7 @@ void Cloth3DSim::pinVertex(int v, float x, float y, float z) {
     const size_t k = static_cast<size_t>(v);
     Pin* pin = nullptr;
     for (auto& pn : pins_) if (pn.v == v) { pin = &pn; break; }
+    const bool wasActive = pin && pin->active;
     if (!pin) {
         pins_.push_back(Pin{});
         pin = &pins_.back();
@@ -182,6 +183,8 @@ void Cloth3DSim::pinVertex(int v, float x, float y, float z) {
     p_.pz[k] = p_.prevZ[k] = z;
     p_.vx[k] = p_.vy[k] = p_.vz[k] = 0.0f;
     p_.invM[k] = 0.0f;
+    // Re-pinning (moving) an existing pin keeps the rest spans captured before.
+    if (nodeLRA_.enabled && !wasActive) rebuildNodeLRA();
 }
 
 void Cloth3DSim::pinVertex(int v) {
@@ -212,6 +215,7 @@ bool Cloth3DSim::releasePin(int v) {
                 p_.vy[k] = (p_.py[k] - p_.prevY[k]) / lastDt_;
                 p_.vz[k] = (p_.pz[k] - p_.prevZ[k]) / lastDt_;
             }
+            if (nodeLRA_.enabled) rebuildNodeLRA();
             return true;
         }
     }
@@ -526,6 +530,13 @@ void Cloth3DSim::applyAeroWind(float h, float tMid) {
     aeroAy_.assign(static_cast<size_t>(n), 0.0f);
     aeroAz_.assign(static_cast<size_t>(n), 0.0f);
     const float invH = (h > 0.0f) ? 1.0f / h : 0.0f;
+    const float entrain = airOn_ ? air_.entrainment : 1.0f;
+    if (airOn_) {
+        for (int i = 0; i < n; ++i) {
+            const size_t k = static_cast<size_t>(i);
+            velBeforeX_[k] = p_.vx[k]; velBeforeY_[k] = p_.vy[k]; velBeforeZ_[k] = p_.vz[k];
+        }
+    }
     auto pos = [&](int i) { const size_t k = static_cast<size_t>(i); return V3{p_.px[k], p_.py[k], p_.pz[k]}; };
     auto vel = [&](int i) {
         const size_t k = static_cast<size_t>(i);
@@ -542,7 +553,7 @@ void Cloth3DSim::applyAeroWind(float h, float tMid) {
         const V3 centroid = (a + b + c) * (1.0f / 3.0f);
         float wx = 0, wy = 0, wz = 0;
         windField_(centroid.x, centroid.y, centroid.z, tMid, wx, wy, wz);
-        const V3 vrel = V3{wx, wy, wz} - (vel(ia) + vel(ib) + vel(ic)) * (1.0f / 3.0f);
+        const V3 vrel = V3{wx, wy, wz} - (vel(ia) + vel(ib) + vel(ic)) * ((1.0f / 3.0f) * entrain);
         const float vn = dot(vrel, nrm);
         // Normal pressure ~ |v_rel . n| (v_rel . n) n, plus small tangential skin drag.
         const V3 fN = nrm * (0.5f * aero_.airDensity * aero_.normalDrag * area * std::fabs(vn) * vn);
@@ -557,6 +568,7 @@ void Cloth3DSim::applyAeroWind(float h, float tMid) {
             aeroAz_[k] += f.z * im;
         }
     }
+    if (airOn_) limitAeroDeltaV(h, tMid);
 }
 
 // ---------------------------------------------------------------------------
@@ -578,8 +590,15 @@ void Cloth3DSim::stepExtended(float dt) {
     for (int s = 0; s < substeps; ++s) {
         const float alpha = static_cast<float>(s + 1) / static_cast<float>(substeps);
 
+        const float tMid = time_ + (static_cast<float>(s) + 0.5f) * h;
+        if (airOn_ && !windField_) {
+            for (int i = 0; i < p_.count; ++i) {
+                const size_t k = static_cast<size_t>(i);
+                velBeforeX_[k] = p_.vx[k]; velBeforeY_[k] = p_.vy[k]; velBeforeZ_[k] = p_.vz[k];
+            }
+        }
         if (windField_) {
-            applyAeroWind(h, time_ + (static_cast<float>(s) + 0.5f) * h);
+            applyAeroWind(h, tMid);
             for (int i = 0; i < p_.count; ++i) {
                 const size_t k = static_cast<size_t>(i);
                 p_.prevX[k] = p_.px[k]; p_.prevY[k] = p_.py[k]; p_.prevZ[k] = p_.pz[k];
@@ -594,13 +613,24 @@ void Cloth3DSim::stepExtended(float dt) {
         } else {
             predictPositions(p_, cfg_.windX, cfg_.gravityY, cfg_.windZ, cfg_.damping, h, cfg_.useNeon);
         }
+        if (airOn_) applyAirCoupling(h, tMid);
         applyPins(alpha);
 
         for (auto& b : batches_) b.resetLambdas();
 
         for (int it = 0; it < cfg_.iterations; ++it) {
-            for (auto& b : batches_) solveDistanceBatch(p_, b, invH2, cfg_.useNeon);
-            if (cfg_.enableLRA) {
+            if (tensionOnly_) {
+                for (size_t bi = 0; bi < batches_.size(); ++bi) {
+                    const bool bend = bi >= 8;
+                    if (!bend || tensionOnlyBend_) solveDistanceTension(batches_[bi], invH2);
+                    else solveDistanceBatch(p_, batches_[bi], invH2, cfg_.useNeon);
+                }
+            } else {
+                for (auto& b : batches_) solveDistanceBatch(p_, b, invH2, cfg_.useNeon);
+            }
+            if (nodeLRA_.enabled) solveNodeLRA(invH2);
+            // Node-level LRA supersedes the legacy column LRA while it is enabled.
+            if (cfg_.enableLRA && !nodeLRA_.enabled) {
                 for (const auto& lra : lra_) {
                     if (p_.invM[static_cast<size_t>(lra.particleIdx)] <= 0.0f) continue;
                     float dx = p_.px[lra.particleIdx] - p_.px[lra.anchorIdx];

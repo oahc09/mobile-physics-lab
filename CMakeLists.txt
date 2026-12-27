@@ -57,6 +57,7 @@ add_library(mphys STATIC
     src/rigid3d.cpp
     src/cloth3d.cpp
     src/cloth3d_ext.cpp
+    src/cloth3d_p1.cpp
     src/broadphase.cpp
     src/scheduling.cpp
     src/softbody.cpp

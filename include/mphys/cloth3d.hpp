@@ -80,6 +80,33 @@ struct ClothAeroParams {
     float tangentDrag = 0.03f;   // skin-friction coefficient along the surface
 };
 
+
+// Node-level LRA configuration (P1).
+struct ClothNodeLRAParams {
+    bool enabled = true;
+    bool geodesic = true;          // true: shortest path over structural edges; false: straight rest distance
+    float slack = 0.02f;           // allowed stretch ratio beyond the rest span (0.02 = 2%)
+    float compliance = 0.0f;       // XPBD compliance (m/N); 0 = hard tether. Scaled by path length in edges.
+    bool attachFarthestPin = false;// also tether to the farthest reachable pin
+};
+
+// Air entrainment & drag configuration (P1).
+struct ClothAirCoupling {
+    // Multiplier on the cloth velocity inside the aerodynamic relative velocity:
+    // relative = wind - entrainment * v. 1 = existing behaviour, 0 = cloth motion ignored.
+    float entrainment = 1.0f;
+    // Fluid-like implicit relaxation of the cloth velocity toward the local ambient wind (1/s).
+    float couplingRate = 0.0f;
+    // Implicit isotropic drag relative to the ambient wind: linear (1/s) and quadratic (1/m).
+    float linearDrag = 0.0f;
+    float quadraticDrag = 0.0f;
+    // Ambient wind (m/s) used when no spatiotemporal wind field is set.
+    float ambientX = 0.0f, ambientY = 0.0f, ambientZ = 0.0f;
+    // Per-substep cap on the aerodynamic velocity change, as a multiple of |relative wind|.
+    // Stops explicit aero forces from overshooting the flow under strong gusts / large dt. 0 = no cap.
+    float maxAeroDeltaVRatio = 1.0f;
+};
+
 // 3D Cloth Simulator backed by SoA layout, ARM NEON SIMD batches & spatial-hash self-collision.
 class Cloth3DSim {
 public:
@@ -146,6 +173,33 @@ public:
     bool hasWindField() const { return static_cast<bool>(windField_); }
     float time() const { return time_; }
 
+    // ---- P1 cloth upgrade (physika-inspired). All opt-in; defaults keep every legacy path bit-identical. ----
+    // tensionOnly: XPBD distance constraints resist extension only (len > rest); compressed edges
+    // (len < rest) are not pushed apart, which reduces buckling / wrinkling / crushing at low
+    // iteration counts. Applies to structural + shear edges; bend edges (skip-one) stay bilateral
+    // unless includeBend is true. Uses the accumulated XPBD multiplier clamped to the tensile side.
+    void setTensionOnly(bool on, bool includeBend = false);
+    bool tensionOnly() const { return tensionOnly_; }
+
+    // Node-level Long-Range Attachments: one unilateral tether per free particle to its nearest pin
+    // (shortest material path over structural edges = geodesic rest span, or straight rest distance),
+    // optionally a second tether to its farthest reachable pin. |x_p - x_pin| <= span * (1 + slack).
+    // Rebuilt automatically when runtime pins are added / released.
+    void enableNodeLRA(const ClothNodeLRAParams& params = ClothNodeLRAParams{});
+    void disableNodeLRA();
+    bool nodeLRAEnabled() const { return nodeLRA_.enabled; }
+    // Recomputes rest spans from the current positions and current pin set.
+    void rebuildNodeLRA();
+    int nodeLRACount() const { return static_cast<int>(tethers_.size()); }
+    // Anchor pin and rest span of the nearest-pin tether of particle v (-1 / 0 if none).
+    int nodeLRAAnchor(int v) const;
+    float nodeLRASpan(int v) const;
+
+    // Air entrainment + aerodynamic drag, complementary to the triangle aerodynamic wind.
+    void setAirCoupling(const ClothAirCoupling& air);
+    void clearAirCoupling();
+    bool airCouplingEnabled() const { return airOn_; }
+
 private:
     int idx(int r, int c) const { return r * cfg_.cols + c; }
     void solveSelfCollision(float h);
@@ -186,6 +240,29 @@ private:
     bool extended_ = false;
     float time_ = 0.0f;
     float lastDt_ = 0.0f;
+
+    void solveDistanceTension(DistBatchSoA& b, float invH2);
+    void solveNodeLRA(float invH2);
+    void applyAirCoupling(float h, float tMid);
+    void limitAeroDeltaV(float h, float tMid);
+    void sampleAmbientWind(float x, float y, float z, float t, float& wx, float& wy, float& wz) const;
+
+    bool tensionOnly_ = false;
+    bool tensionOnlyBend_ = false;
+    ClothNodeLRAParams nodeLRA_{false}; // off until enableNodeLRA()
+    struct Tether {
+        int particle = 0;
+        int anchor = -1;
+        int farAnchor = -1;
+        float span = 0.0f;
+        float farSpan = 0.0f;
+        float pathScale = 1.0f;
+    };
+    std::vector<Tether> tethers_;
+    std::vector<float> restX_, restY_, restZ_;
+    bool airOn_ = false;
+    ClothAirCoupling air_;
+    std::vector<float> velBeforeX_, velBeforeY_, velBeforeZ_;
 };
 
 } // namespace mphys

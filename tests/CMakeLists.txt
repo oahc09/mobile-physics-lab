@@ -139,3 +139,6 @@ if(TARGET mphys_ext_gym)
     add_dependencies(test_physics_gym_agent physics_gym)
     add_test(NAME test_physics_gym_agent COMMAND test_physics_gym_agent)
 endif()
+
+# P1 cloth upgrade: tensionOnly, node-level LRA, entrainment / aerodynamic drag
+add_mphys_test(test_cloth_lra_drag test_cloth_lra_drag.cpp)
