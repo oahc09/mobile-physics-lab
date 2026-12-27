@@ -94,6 +94,7 @@ if(TARGET mphys_android_bridge_c)
 endif()
 
 add_mphys_test(test_breakable_joints test_breakable_joints.cpp)
+add_mphys_test(test_bond_fracture    test_bond_fracture.cpp)
 
 add_mphys_test(test_physics_events test_physics_events.cpp)
 
