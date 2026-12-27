@@ -612,6 +612,7 @@ void Cloth3DSim::stepExtended(float dt) {
         pn.sx = p_.px[k]; pn.sy = p_.py[k]; pn.sz = p_.pz[k];
     }
     for (auto& cs : colliders_) cs.prev = cs.cur;
+    if (bandedOn_) prepareBanded(h);
 
     for (int s = 0; s < substeps; ++s) {
         const float alpha = static_cast<float>(s + 1) / static_cast<float>(substeps);
@@ -642,10 +643,12 @@ void Cloth3DSim::stepExtended(float dt) {
         if (airOn_) applyAirCoupling(h, tMid);
         applyPins(alpha);
 
-        for (auto& b : batches_) b.resetLambdas();
+        if (!bandedOn_) for (auto& b : batches_) b.resetLambdas();
 
         for (int it = 0; it < cfg_.iterations; ++it) {
-            if (tensionOnly_) {
+            if (bandedOn_) {
+                solveBanded(it);
+            } else if (tensionOnly_) {
                 for (size_t bi = 0; bi < batches_.size(); ++bi) {
                     const bool bend = bi >= 8;
                     if (!bend || tensionOnlyBend_) solveDistanceTension(batches_[bi], invH2);

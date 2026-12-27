@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mphys/banded_xpbd.hpp"
 #include "mphys/simd_neon.hpp"
 #include <algorithm>
 #include <functional>
@@ -108,6 +109,16 @@ struct ClothAirCoupling {
     float maxAeroDeltaVRatio = 1.0f;
 };
 
+// Opt-in banded direct XPBD solver (S1). Compliances are XPBD compliances in m/N;
+// a negative value derives them from the Cloth3DConfig.
+struct ClothBandedParams {
+    float stretchCompliance = -1.0f;  // default: cfg.distCompliance
+    float bendCompliance = -1.0f;     // curvature compliance; default: cfg.bendCompliance
+    float shearCompliance = -1.0f;    // default: 0.05 * inverse vertex mass per substep at 240 Hz
+    float damping = 0.0f;             // constraint damping time (s)
+    int passes = 1;                   // banded passes per substep (capped by cfg.iterations)
+};
+
 // 3D Cloth Simulator backed by SoA layout, ARM NEON SIMD batches & spatial-hash self-collision.
 class Cloth3DSim {
 public:
@@ -213,7 +224,19 @@ public:
     // Include the angular motion of box / sphere colliders in their friction surface velocity.
     void setRotationalFriction(bool on) { rotationalFriction_ = on; }
 
+    // ---- S1 banded direct solver (opt-in) ----
+    // Replaces the per-edge Gauss-Seidel structural and bend constraints with a direct
+    // solve along every warp and weft yarn, plus one Gauss-Seidel shear pass per substep.
+    // While enabled, tensionOnly does not apply to these constraints.
+    void enableBandedSolver(const ClothBandedParams& params = ClothBandedParams{});
+    void disableBandedSolver() { bandedOn_ = false; }
+    bool bandedSolverEnabled() const { return bandedOn_; }
+    // Optional worker pool for the banded solver; results do not depend on it.
+    void setBandedWorkerPool(WorkerPool* pool) { bandedPool_ = pool; }
+
 private:
+    void prepareBanded(float h);
+    void solveBanded(int iteration);
     int idx(int r, int c) const { return r * cfg_.cols + c; }
     void solveSelfCollision(float h);
     void stepExtended(float dt);
@@ -279,6 +302,10 @@ private:
     ExternalContactFn extPos_;
     ExternalContactFn extVel_;
     bool rotationalFriction_ = false;
+    bool bandedOn_ = false;
+    ClothBandedParams bandedParams_;
+    BandedGridSolver banded_;
+    WorkerPool* bandedPool_ = nullptr;
 };
 
 } // namespace mphys

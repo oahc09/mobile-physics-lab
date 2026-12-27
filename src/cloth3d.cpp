@@ -171,15 +171,20 @@ void Cloth3DSim::step(float dt) {
     }
     const float h = dt / static_cast<float>(cfg_.substeps);
     const float invH2 = 1.0f / (h * h);
+    if (bandedOn_) prepareBanded(h);
 
     for (int s = 0; s < cfg_.substeps; ++s) {
         predictPositions(p_, cfg_.windX, cfg_.gravityY, cfg_.windZ, cfg_.damping, h, cfg_.useNeon);
 
-        for (auto& b : batches_) b.resetLambdas();
+        if (!bandedOn_) for (auto& b : batches_) b.resetLambdas();
 
         for (int it = 0; it < cfg_.iterations; ++it) {
-            for (auto& b : batches_) {
-                solveDistanceBatch(p_, b, invH2, cfg_.useNeon);
+            if (bandedOn_) {
+                solveBanded(it);
+            } else {
+                for (auto& b : batches_) {
+                    solveDistanceBatch(p_, b, invH2, cfg_.useNeon);
+                }
             }
             if (cfg_.enableLRA) {
                 for (const auto& lra : lra_) {

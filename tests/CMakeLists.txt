@@ -170,3 +170,6 @@ add_mphys_test(test_mobile_perf test_mobile_perf.cpp)
 
 # Mobile business cases: acrylic quicksand, squishy pet, ribbon & charm, rigid fling, water touch
 add_mphys_test(test_business_cases test_business_cases.cpp)
+
+# S1 banded direct XPBD solver for cloth yarns and 1D strands
+add_mphys_test(test_banded_xpbd test_banded_xpbd.cpp)
