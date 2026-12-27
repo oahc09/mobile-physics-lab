@@ -408,11 +408,7 @@ void TGSSolver::reserve(size_t maxBodies, size_t maxContacts) {
     contacts_.reserve(contactsCap);
     cachePrev_.reserve(contactsCap);
     cacheCurr_.reserve(contactsCap);
-    ufParent_.reserve(maxBodies);
-    islandMinTimer_.reserve(maxBodies);
-    islandAllowSleep_.reserve(maxBodies);
-    islandWoken_.reserve(maxBodies);
-    pairTested_.reserve(contactsCap);
+    arena_.reserve(maxBodies * 32 + contactsCap * 2 + 1024);
 }
 
 void TGSSolver::wakeAll(std::vector<RigidBody2D>& bodies) {
@@ -442,6 +438,22 @@ void TGSSolver::wakeBody(std::vector<RigidBody2D>& bodies, int idx) {
     }
 }
 
+void TGSSolver::applyBodyImpulse(std::vector<RigidBody2D>& bodies, int idx, const Vec2& impulse, double angularImpulse) {
+    if (idx < 0 || idx >= static_cast<int>(bodies.size())) return;
+    auto& b = bodies[static_cast<size_t>(idx)];
+    if (b.isStatic) return;
+    if (!std::isfinite(impulse.x) || !std::isfinite(impulse.y) || !std::isfinite(angularImpulse)) return;
+    wakeBody(bodies, idx);
+    b.vx += impulse.x * b.im;
+    b.vy += impulse.y * b.im;
+    b.w += angularImpulse * b.iI;
+}
+
+void TGSSolver::applyBodyForce(std::vector<RigidBody2D>& bodies, int idx, const Vec2& force, double dt, double torque) {
+    if (!std::isfinite(dt) || dt <= 0.0) return;
+    applyBodyImpulse(bodies, idx, Vec2{force.x * dt, force.y * dt}, torque * dt);
+}
+
 bool TGSSolver::allAsleep(const std::vector<RigidBody2D>& bodies) {
     bool hasDynamic = false;
     for (const auto& b : bodies) {
@@ -453,9 +465,9 @@ bool TGSSolver::allAsleep(const std::vector<RigidBody2D>& bodies) {
 }
 
 int TGSSolver::ufFind(int x) {
-    while (ufParent_[static_cast<size_t>(x)] != x) {
-        ufParent_[static_cast<size_t>(x)] = ufParent_[static_cast<size_t>(ufParent_[static_cast<size_t>(x)])];
-        x = ufParent_[static_cast<size_t>(x)];
+    while (ufParent_[x] != x) {
+        ufParent_[x] = ufParent_[ufParent_[x]];
+        x = ufParent_[x];
     }
     return x;
 }
@@ -464,7 +476,7 @@ void TGSSolver::ufUnite(int a, int b) {
     const int ra = ufFind(a);
     const int rb = ufFind(b);
     if (ra != rb) {
-        ufParent_[static_cast<size_t>(rb)] = ra;
+        ufParent_[rb] = ra;
     }
 }
 
@@ -475,9 +487,28 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
     const int n = static_cast<int>(bodies.size());
     if (n == 0 || dt <= 0.0) return;
     if (events_) events_->beginStep(bodies, dt);
+    arena_.reset();
 
     // 1. Check gravity-change wake
     if (sleepCfg_.enabled) {
+        // A sleeping body whose velocity was changed externally must wake its island.
+        for (int i = 0; i < n; ++i) {
+            const auto& b = bodies[static_cast<size_t>(i)];
+            if (!b.isStatic && b.sleeping && (b.vx != 0.0 || b.vy != 0.0 || b.w != 0.0)) wakeBody(bodies, i);
+        }
+        // Joints propagate wake-up between connected bodies.
+        bool propagated = !joints.empty();
+        while (propagated) {
+            propagated = false;
+            for (const auto& j : joints) {
+                if (j.broken || j.bodyA < 0 || j.bodyB < 0 || j.bodyA >= n || j.bodyB >= n) continue;
+                const bool aS = bodies[static_cast<size_t>(j.bodyA)].isStatic, bS = bodies[static_cast<size_t>(j.bodyB)].isStatic;
+                if (aS || bS) continue;
+                const bool aZ = bodies[static_cast<size_t>(j.bodyA)].sleeping, bZ = bodies[static_cast<size_t>(j.bodyB)].sleeping;
+                if (aZ != bZ) { wakeBody(bodies, aZ ? j.bodyA : j.bodyB); propagated = true; }
+            }
+        }
+
         if (hasPrevGravity_) {
             const Vec2 dg = gravity_ - prevGravity_;
             if (dg.len() > sleepCfg_.wakeGravityDelta) {
@@ -516,8 +547,8 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
                                   pr.b, bodies[static_cast<size_t>(pr.b)], contacts_);
             }
         } else {
-            pairTested_.assign(pairs.size(), 0);
-            islandWoken_.assign(static_cast<size_t>(n), 0);
+            uint8_t* pairTested_ = arena_.allocFilled<uint8_t>(pairs.size(), 0);
+            uint8_t* islandWoken_ = arena_.allocFilled<uint8_t>(static_cast<size_t>(n), 0);
 
             bool anyWoken = true;
             while (anyWoken) {
@@ -682,9 +713,9 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
 
     // 5. 2D Island sleeping evaluation
     if (sleepCfg_.enabled) {
-        ufParent_.resize(static_cast<size_t>(n));
-        islandMinTimer_.assign(static_cast<size_t>(n), std::numeric_limits<double>::infinity());
-        islandAllowSleep_.assign(static_cast<size_t>(n), 1);
+        ufParent_ = arena_.allocArray<int>(static_cast<size_t>(n));
+        double* islandMinTimer_ = arena_.allocFilled<double>(static_cast<size_t>(n), std::numeric_limits<double>::infinity());
+        uint8_t* islandAllowSleep_ = arena_.allocFilled<uint8_t>(static_cast<size_t>(n), 1);
 
         for (int i = 0; i < n; ++i) ufParent_[static_cast<size_t>(i)] = i;
 
@@ -740,6 +771,7 @@ void TGSSolver::step(std::vector<RigidBody2D>& bodies,
                 b.w = 0.0;
             }
         }
+        ufParent_ = nullptr;
     }
     if (events_) events_->endStep(bodies);
 }

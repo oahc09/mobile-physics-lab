@@ -331,6 +331,30 @@ std::vector<BroadphasePair> DynamicBVH::queryPairs() const {
     return pairs;
 }
 
+void DynamicBVH::queryPairsInto(std::vector<BroadphasePair>& out, FrameArena& scratch) const {
+    out.clear();
+    if (root_ == -1) return;
+    int* stack = scratch.allocArray<int>(nodes_.size() + 1);
+    for (int leafId : leafNodes_) {
+        const Node& leaf = nodes_[leafId];
+        int top = 0;
+        stack[top++] = root_;
+        while (top > 0) {
+            const Node& cur = nodes_[stack[--top]];
+            if (!cur.fatBox.overlaps(leaf.tightBox)) continue;
+            if (cur.isLeaf()) {
+                if (cur.objectId > leaf.objectId && cur.tightBox.overlaps(leaf.tightBox)) {
+                    out.emplace_back(leaf.objectId, cur.objectId);
+                }
+            } else {
+                stack[top++] = cur.left;
+                stack[top++] = cur.right;
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+}
+
 // ============================================================================
 // SweepAndPrune3D
 // ============================================================================
@@ -400,6 +424,26 @@ std::vector<BroadphasePair> SweepAndPrune3D::queryPairs() const {
     }
     std::sort(pairs.begin(), pairs.end());
     return pairs;
+}
+
+void SweepAndPrune3D::queryPairsInto(std::vector<BroadphasePair>& out, FrameArena& scratch) const {
+    out.clear();
+    int* active = scratch.allocArray<int>(boxes_.size() + 1);
+    int n = 0;
+    for (const auto& ep : endpoints_) {
+        if (ep.isMin) {
+            const AABB3D& boxA = boxes_[ep.objectId];
+            for (int i = 0; i < n; ++i) {
+                if (boxA.overlaps(boxes_[active[i]])) out.emplace_back(ep.objectId, active[i]);
+            }
+            active[n++] = ep.objectId;
+        } else {
+            for (int i = 0; i < n; ++i) {
+                if (active[i] == ep.objectId) { active[i] = active[--n]; break; }
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
 }
 
 // ============================================================================

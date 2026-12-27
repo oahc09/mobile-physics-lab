@@ -1,8 +1,16 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "mphys/scheduling.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <queue>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 namespace mphys {
 
@@ -104,6 +112,215 @@ void JobPool::parallelFor(int count, const std::function<void(int)>& fn) {
     parallelForRange(count, [&](int begin, int end) {
         for (int i = begin; i < end; ++i) fn(i);
     });
+}
+
+// ============================================================================
+// CPU topology
+// ============================================================================
+CpuTopology classifyCpuTopology(const std::vector<long>& capacities) {
+    CpuTopology t;
+    if (capacities.empty()) {
+        t.performanceCpuIds.push_back(0);
+        return t;
+    }
+    t.logicalCores = static_cast<int>(capacities.size());
+    long hi = 0, lo = capacities.front();
+    for (long c : capacities) { hi = std::max(hi, c); lo = std::min(lo, c); }
+    t.heterogeneous = hi > 0 && lo < hi;
+    const long cut = t.heterogeneous ? (lo + (hi - lo) / 2) : lo;
+    for (int i = 0; i < t.logicalCores; ++i) {
+        if (!t.heterogeneous || capacities[static_cast<size_t>(i)] > cut || capacities[static_cast<size_t>(i)] == hi)
+            t.performanceCpuIds.push_back(i);
+        else
+            t.efficiencyCpuIds.push_back(i);
+    }
+    t.performanceCores = static_cast<int>(t.performanceCpuIds.size());
+    t.efficiencyCores = static_cast<int>(t.efficiencyCpuIds.size());
+    return t;
+}
+
+namespace {
+long readSysLong(const char* path) {
+    FILE* f = std::fopen(path, "r");
+    if (!f) return -1;
+    long v = -1;
+    if (std::fscanf(f, "%ld", &v) != 1) v = -1;
+    std::fclose(f);
+    return v;
+}
+thread_local bool tInWorker = false;
+constexpr uint32_t kOpen = 1u << 16;
+
+inline void cpuRelax() {
+#if defined(__aarch64__) || defined(__arm__)
+    asm volatile("yield");
+#elif defined(__x86_64__) || defined(__i386__)
+    asm volatile("pause");
+#else
+    std::this_thread::yield();
+#endif
+}
+} // namespace
+
+CpuTopology detectCpuTopology() {
+    const int n = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    std::vector<long> caps;
+    caps.reserve(static_cast<size_t>(n));
+    char path[128];
+    bool ok = true;
+    for (int i = 0; i < n && ok; ++i) {
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
+        const long v = readSysLong(path);
+        if (v <= 0) ok = false; else caps.push_back(v);
+    }
+    if (!ok) {
+        caps.clear();
+        ok = true;
+        for (int i = 0; i < n && ok; ++i) {
+            std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+            const long v = readSysLong(path);
+            if (v <= 0) ok = false; else caps.push_back(v);
+        }
+    }
+    if (!ok) caps.assign(static_cast<size_t>(n), 1);
+    return classifyCpuTopology(caps);
+}
+
+// ============================================================================
+// WorkerPool
+// ============================================================================
+WorkerPool::WorkerPool(const WorkerPoolConfig& cfg) : cfg_(cfg), topo_(detectCpuTopology()) {
+    int n = cfg_.threads;
+    if (n <= 0) {
+        const int avail = (cfg_.preferPerformanceCores && topo_.heterogeneous) ? topo_.performanceCores : topo_.logicalCores;
+        n = std::max(1, std::min(avail, std::max(1, cfg_.maxAutoThreads)));
+    }
+    workers_.reserve(static_cast<size_t>(n - 1));
+    for (int i = 0; i < n - 1; ++i) workers_.emplace_back(&WorkerPool::workerLoop, this, i);
+}
+
+WorkerPool::~WorkerPool() {
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        stop_.store(true, std::memory_order_release);
+        generation_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    cvStart_.notify_all();
+    for (auto& t : workers_) if (t.joinable()) t.join();
+}
+
+void WorkerPool::runChunks() {
+    for (;;) {
+        const int b = next_.fetch_add(chunk_, std::memory_order_relaxed);
+        if (b >= count_) break;
+        fn_(ctx_, b, std::min(count_, b + chunk_));
+    }
+}
+
+void WorkerPool::workerLoop(int idx) {
+    tInWorker = true;
+#if defined(__linux__)
+    if (cfg_.pinToPerformanceCores && !topo_.performanceCpuIds.empty()) {
+        const int cpu = topo_.performanceCpuIds[static_cast<size_t>(idx + 1) % topo_.performanceCpuIds.size()];
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(cpu, &set);
+        sched_setaffinity(0, sizeof(set), &set);
+    }
+#else
+    (void)idx;
+#endif
+    uint32_t seen = 0;
+    for (;;) {
+        for (int s = 0; s < cfg_.spinIterations && generation_.load(std::memory_order_acquire) == seen; ++s) cpuRelax();
+        if (generation_.load(std::memory_order_acquire) == seen) {
+            std::unique_lock<std::mutex> lock(mtx_);
+            cvStart_.wait(lock, [&] { return generation_.load(std::memory_order_acquire) != seen; });
+        }
+        if (stop_.load(std::memory_order_acquire)) return;
+        seen = generation_.load(std::memory_order_acquire);
+        uint32_t st = joinState_.load(std::memory_order_acquire);
+        bool joined = false;
+        while (st & kOpen) {
+            if (joinState_.compare_exchange_weak(st, st + 1, std::memory_order_acq_rel)) { joined = true; break; }
+        }
+        if (!joined) continue;
+        runChunks();
+        if (joinState_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            std::lock_guard<std::mutex> lock(mtx_);
+            cvDone_.notify_one();
+        }
+    }
+}
+
+WorkerPool::CostEntry& WorkerPool::costFor(Trampoline fn) {
+    for (auto& c : costs_) if (c.key == fn) return c;
+    CostEntry& c = costs_[costNext_];
+    costNext_ = (costNext_ + 1) % 16;
+    c.key = fn;
+    c.nsPerItem = 0.0;
+    return c;
+}
+
+void WorkerPool::dispatch(int count, Trampoline fn, void* ctx, const ParallelForOptions& opt) {
+    if (count <= 0) return;
+    if (tInWorker) {
+        fn(ctx, 0, count);
+        return;
+    }
+    if (workers_.empty()) {
+        ++inlineDispatches_;
+        fn(ctx, 0, count);
+        return;
+    }
+    const int minItems = opt.minItems >= 0 ? opt.minItems : cfg_.minParallelItems;
+    CostEntry* cost = cfg_.adaptive ? &costFor(fn) : nullptr;
+    bool runInline = false;
+    if (!opt.force) {
+        if (count < minItems || count == 1) runInline = true;
+        else if (cost && cost->nsPerItem > 0.0 && cost->nsPerItem * count < cfg_.wakeupCostUs * 1000.0) runInline = true;
+    }
+    if (runInline) {
+        ++inlineDispatches_;
+        if (cost && count >= minItems) {
+            const auto t0 = std::chrono::steady_clock::now();
+            fn(ctx, 0, count);
+            const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+            cost->nsPerItem = 0.8 * cost->nsPerItem + 0.2 * (ns / count);
+        } else {
+            fn(ctx, 0, count);
+        }
+        return;
+    }
+
+    ++parallelDispatches_;
+    const int threads = threadCount();
+    int chunk = opt.grain > 0 ? opt.grain : std::max(1, count / (threads * 4));
+    fn_ = fn; ctx_ = ctx; count_ = count; chunk_ = chunk;
+    next_.store(0, std::memory_order_relaxed);
+    joinState_.store(kOpen, std::memory_order_release);
+    const auto t0 = cost ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        generation_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    cvStart_.notify_all();
+    tInWorker = true;
+    runChunks();
+    tInWorker = false;
+    // Close the job and wait only for workers that joined it.
+    joinState_.fetch_and(~kOpen, std::memory_order_acq_rel);
+    for (int s = 0; s < cfg_.spinIterations && joinState_.load(std::memory_order_acquire) != 0; ++s) cpuRelax();
+    if (joinState_.load(std::memory_order_acquire) != 0) {
+        std::unique_lock<std::mutex> lock(mtx_);
+        cvDone_.wait(lock, [&] { return joinState_.load(std::memory_order_acquire) == 0; });
+    }
+    if (cost) {
+        const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+        // Approximate serial cost from the parallel wall time.
+        const double est = ns * threads / count;
+        cost->nsPerItem = cost->nsPerItem > 0.0 ? 0.8 * cost->nsPerItem + 0.2 * est : est;
+    }
 }
 
 // ============================================================================
@@ -224,6 +441,7 @@ int IslandWorld3D::addBox(const Vec3& pos, const Vec3& halfExtents, double mass,
         b.invInertiaBody = {0.0, 0.0, 0.0};
     }
     bodies_.push_back(b);
+    havePrevContacts_ = false;
     return static_cast<int>(bodies_.size()) - 1;
 }
 
@@ -232,8 +450,28 @@ void IslandWorld3D::applyImpulse(int bodyIdx, const Vec3& velDelta) {
     IslandBody& b = bodies_[bodyIdx];
     if (b.isStatic()) return;
     b.vel += velDelta;
+    wakeBody(bodyIdx);
+}
+
+void IslandWorld3D::applyForce(int bodyIdx, const Vec3& force, double dt) {
+    if (bodyIdx < 0 || bodyIdx >= static_cast<int>(bodies_.size()) || !(dt > 0.0)) return;
+    applyImpulse(bodyIdx, force * (bodies_[bodyIdx].invMass * dt));
+}
+
+void IslandWorld3D::wakeBody(int bodyIdx) {
+    if (bodyIdx < 0 || bodyIdx >= static_cast<int>(bodies_.size())) return;
+    IslandBody& b = bodies_[bodyIdx];
+    if (b.isStatic()) return;
+    const int isl = b.islandId;
     b.sleeping = false;
     b.sleepTimer = 0.0;
+    if (isl < 0) return;
+    for (auto& o : bodies_) {
+        if (!o.isStatic() && o.islandId == isl && o.sleeping) {
+            o.sleeping = false;
+            o.sleepTimer = 0.0;
+        }
+    }
 }
 
 int IslandWorld3D::awakeBodyCount() const {
@@ -361,29 +599,56 @@ void IslandWorld3D::solveIsland(const Island& isl, const std::vector<PairContact
 }
 
 void IslandWorld3D::step(double dt, int solverIters, bool enableSleeping, bool parallelIslands) {
-    // 1. Rebuild DynamicBVH broadphase
-    std::vector<AABB3D> boxes(bodies_.size());
-    for (size_t i = 0; i < bodies_.size(); ++i) {
-        boxes[i] = AABB3D::fromOBB(bodies_[i].pos, bodies_[i].halfExtents, bodies_[i].rot);
+    if (enableSleeping) {
+        for (int i = 0; i < static_cast<int>(bodies_.size()); ++i) {
+            const IslandBody& b = bodies_[i];
+            if (!b.isStatic() && b.sleeping && (b.vel.lenSq() > 0.0 || b.omega.lenSq() > 0.0)) wakeBody(i);
+        }
     }
-    bvh_.buildFromBoxes(boxes);
-    std::vector<BroadphasePair> pairs = bvh_.queryPairs();
 
-    // 2. Narrowphase Box-Box Multi-Point Manifold Clipping
+    // 1. Rebuild DynamicBVH broadphase
+    arena_.reset();
+    boxes_.resize(bodies_.size());
+    for (size_t i = 0; i < bodies_.size(); ++i) {
+        boxes_[i] = AABB3D::fromOBB(bodies_[i].pos, bodies_[i].halfExtents, bodies_[i].rot);
+    }
+    bvh_.buildFromBoxes(boxes_);
+    bvh_.queryPairsInto(pairs_, arena_);
+    const std::vector<BroadphasePair>& pairs = pairs_;
+
+    // 2. Narrowphase Box-Box Multi-Point Manifold Clipping.
+    // Pairs inside a sleeping island reuse last step's manifold instead of re-running narrowphase.
     std::vector<PairContact> contacts;
     std::vector<IslandEdge> edges;
     manifolds_.clear();
+    lastNarrowphase_ = 0;
+    lastSkippedNarrowphase_ = 0;
+    auto inactive = [&](int i) { return bodies_[i].isStatic() || bodies_[i].sleeping; };
+    size_t cursor = 0;
     for (const auto& pr : pairs) {
         if (bodies_[pr.a].isStatic() && bodies_[pr.b].isStatic()) continue;
-        OBB3D obbA(bodies_[pr.a].pos, bodies_[pr.a].halfExtents, bodies_[pr.a].rot);
-        OBB3D obbB(bodies_[pr.b].pos, bodies_[pr.b].halfExtents, bodies_[pr.b].rot);
-        ContactManifold3D m = collideBoxBoxManifold3D(obbA, obbB);
+        ContactManifold3D m;
+        if (enableSleeping && havePrevContacts_ && inactive(pr.a) && inactive(pr.b)) {
+            ++lastSkippedNarrowphase_;
+            while (cursor < prevContacts_.size() &&
+                   (prevContacts_[cursor].a < pr.a || (prevContacts_[cursor].a == pr.a && prevContacts_[cursor].b < pr.b))) ++cursor;
+            if (cursor < prevContacts_.size() && prevContacts_[cursor].a == pr.a && prevContacts_[cursor].b == pr.b) {
+                m = prevContacts_[cursor].manifold;
+            }
+        } else {
+            ++lastNarrowphase_;
+            OBB3D obbA(bodies_[pr.a].pos, bodies_[pr.a].halfExtents, bodies_[pr.a].rot);
+            OBB3D obbB(bodies_[pr.b].pos, bodies_[pr.b].halfExtents, bodies_[pr.b].rot);
+            m = collideBoxBoxManifold3D(obbA, obbB);
+        }
         if (!m.points.empty()) {
             manifolds_.push_back(m);
             edges.push_back({pr.a, pr.b});
             contacts.push_back({pr.a, pr.b, std::move(m)});
         }
     }
+    if (enableSleeping) prevContacts_ = contacts; else prevContacts_.clear();
+    havePrevContacts_ = enableSleeping;
 
     // 3. Build connected islands
     islands_ = buildIslands(bodies_, edges);

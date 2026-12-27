@@ -147,3 +147,6 @@ add_mphys_test(test_physics_events_v2 test_physics_events_v2.cpp)
 
 # Audit fixes: AVBD shape dispatch, 3D EPA fallback, 2D SAT containment, capsule axis push-out, NEON NaN checks
 add_mphys_test(test_collision_audit_fixes test_collision_audit_fixes.cpp)
+
+# Mobile performance: SoA, NEON, scheduling, sleeping, arena allocation, physics LOD
+add_mphys_test(test_mobile_perf test_mobile_perf.cpp)
