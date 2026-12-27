@@ -73,8 +73,7 @@ struct ClothCollider3D {
 };
 
 // Spatiotemporal wind velocity (m/s) at world position (x, y, z) and simulation time t (s).
-using ClothWindFieldFn = std::function<void(float x, float y, float z, float t,
-                                            float& wx, float& wy, float& wz)>;
+using ClothWindFieldFn = WindFieldFn;
 
 struct ClothAeroParams {
     float airDensity = 1.225f;   // kg/m^3
@@ -180,6 +179,10 @@ public:
     // Enables aerodynamic wind: per-triangle force from the triangle normal and the wind
     // relative to the triangle velocity. Replaces the legacy constant windX/windZ acceleration.
     void setWindField(ClothWindFieldFn field, const ClothAeroParams& aero = ClothAeroParams{});
+    // Same as setWindField, taking the wind field shared with BandedStrandSim.
+    void setWindField3D(const WindField3D& field, const ClothAeroParams& aero = ClothAeroParams{}) {
+        setWindField(field.callback(), aero);
+    }
     // Returns to the legacy constant-acceleration wind (windX, windZ).
     void clearWindField();
     bool hasWindField() const { return static_cast<bool>(windField_); }

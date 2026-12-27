@@ -173,3 +173,6 @@ add_mphys_test(test_business_cases test_business_cases.cpp)
 
 # S1 banded direct XPBD solver for cloth yarns and 1D strands
 add_mphys_test(test_banded_xpbd test_banded_xpbd.cpp)
+
+# S3 Reynolds-dependent cylindrical fiber drag and shared wind field
+add_mphys_test(test_fiber_drag test_fiber_drag.cpp)

@@ -25,6 +25,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "mphys/fiber_drag.hpp"
 #include "mphys/simd_neon.hpp"
 
 #include <cstdint>
@@ -174,6 +175,9 @@ public:
     void pin(int row, int col);
     void unpin(int row, int col);
     void setPosition(int row, int col, float x, float y, float z);
+    // Sheet drag from a shared wind field. dragCoefficient 0 or airDensity 0 disables it.
+    void setWindField(const WindField3D& field, float dragCoefficient = 1.1f, float airDensity = 1.2f);
+    void clearWindField() { drag_ = 0.0f; }
 
     int index(int row, int col) const { return row * cfg_.cols + col; }
     const ParticleSoA& particles() const { return p_; }
@@ -188,6 +192,10 @@ private:
     ParticleSoA p_;
     BandedGridSolver solver_;
     WorkerPool* pool_ = nullptr;
+    WindField3D wind_;
+    float drag_ = 0.0f; // 0.5 * rho * Cd / areaDensity
+    float time_ = 0.0f;
+    std::vector<float> normalX_, normalY_, normalZ_, draft_;
 };
 
 // Round fiber or thread in SI units.
@@ -236,6 +244,16 @@ public:
     void velocity(int strand, int node, float& x, float& y, float& z) const;
     bool isPinned(int strand, int node) const;
 
+    // Reynolds-dependent cylindrical fiber drag driven by a shared wind field.
+    // Off by default. The field is sampled once per frame at every free vertex.
+    void enableFiberDrag(const WindField3D& field = WindField3D{}, const FiberAir& air = FiberAir{});
+    void disableFiberDrag() { dragOn_ = false; }
+    bool fiberDragEnabled() const { return dragOn_; }
+    void setWindField(const WindField3D& field) { wind_ = field; }
+    // Drag state of one vertex for the current velocity and wind.
+    FiberDragSample dragAt(int strand, int node) const;
+    float time() const { return time_; }
+
     int count() const { return cfg_.count; }
     int nodes() const { return cfg_.nodes; }
     float spacing() const { return spacing_; }
@@ -247,6 +265,7 @@ private:
     struct Bundle {
         BandedChainBatch chain;
         std::vector<Lane4x3> vel;
+        std::vector<Lane4x3> air;
     };
     bool valid(int s, int n) const { return s >= 0 && s < cfg_.count && n >= 0 && n < cfg_.nodes; }
     float invMassAt(int node) const;
@@ -256,6 +275,10 @@ private:
     float spacing_ = 0.0f;
     std::vector<Bundle> bundles_;
     WorkerPool* pool_ = nullptr;
+    bool dragOn_ = false;
+    WindField3D wind_;
+    FiberAir air_;
+    float time_ = 0.0f;
 };
 
 } // namespace mphys

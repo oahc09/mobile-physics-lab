@@ -673,6 +673,14 @@ void BandedClothSim::setPosition(int row, int col, float x, float y, float z) {
     p_.pz[i] = p_.prevZ[i] = z;
 }
 
+void BandedClothSim::setWindField(const WindField3D& field, float dragCoefficient, float airDensity) {
+    wind_ = field;
+    drag_ = 0.5f * finiteNonNeg(airDensity, 0.0f) * finiteNonNeg(dragCoefficient, 0.0f) / cfg_.fabric.areaDensity;
+    if (!std::isfinite(drag_)) drag_ = 0.0f;
+    const size_t n = static_cast<size_t>(p_.count);
+    normalX_.assign(n, 0.0f); normalY_.assign(n, 0.0f); normalZ_.assign(n, 0.0f); draft_.assign(n, 0.0f);
+}
+
 void BandedClothSim::step(float dt) {
     if (!(dt > 0.0f) || !std::isfinite(dt)) return;
     const float h = dt / float(cfg_.substeps);
@@ -696,10 +704,39 @@ void BandedClothSim::step(float dt) {
     const float keep = cfg_.velocityDamping;
     const float gx = cfg_.gravityX * h, gy = cfg_.gravityY * h, gz = cfg_.gravityZ * h;
     const float invH = 1.0f / h;
+    const bool windy = drag_ > 0.0f;
+    if (windy) {
+        const int R = cfg_.rows, C = cfg_.cols;
+        for (int r = 0; r < R; ++r) {
+            for (int k = 0; k < C; ++k) {
+                const int i = index(r, k);
+                normalX_[i] = normalY_[i] = normalZ_[i] = draft_[i] = 0.0f;
+                if (p_.invM[i] <= 0.0f) continue;
+                const int a = index(r, std::max(k - 1, 0)), b = index(r, std::min(k + 1, C - 1));
+                const int d = index(std::max(r - 1, 0), k), e = index(std::min(r + 1, R - 1), k);
+                const float ux = p_.px[b] - p_.px[a], uy = p_.py[b] - p_.py[a], uz = p_.pz[b] - p_.pz[a];
+                const float vx = p_.px[e] - p_.px[d], vy = p_.py[e] - p_.py[d], vz = p_.pz[e] - p_.pz[d];
+                const float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+                const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+                if (!(len > 1e-12f)) continue;
+                normalX_[i] = nx / len; normalY_[i] = ny / len; normalZ_[i] = nz / len;
+                float wx, wy, wz;
+                wind_.sample(p_.px[i], p_.py[i], p_.pz[i], time_, wx, wy, wz);
+                draft_[i] = wx * normalX_[i] + wy * normalY_[i] + wz * normalZ_[i];
+            }
+        }
+    }
     for (int s = 0; s < cfg_.substeps; ++s) {
         for (int i = 0; i < p_.count; ++i) {
             p_.prevX[i] = p_.px[i]; p_.prevY[i] = p_.py[i]; p_.prevZ[i] = p_.pz[i];
             if (p_.invM[i] <= 0.0f) continue;
+            if (windy) {
+                const float nx = normalX_[i], ny = normalY_[i], nz = normalZ_[i];
+                const float rel = draft_[i] - (p_.vx[i] * nx + p_.vy[i] * ny + p_.vz[i] * nz);
+                const float g = drag_ * h * std::fabs(rel);
+                const float gain = std::isfinite(g) ? rel * (g / (1.0f + g)) : 0.0f;
+                p_.vx[i] += nx * gain; p_.vy[i] += ny * gain; p_.vz[i] += nz * gain;
+            }
             p_.vx[i] = (p_.vx[i] + gx) * keep;
             p_.vy[i] = (p_.vy[i] + gy) * keep;
             p_.vz[i] = (p_.vz[i] + gz) * keep;
@@ -715,6 +752,7 @@ void BandedClothSim::step(float dt) {
             p_.vz[i] = (p_.pz[i] - p_.prevZ[i]) * invH;
         }
     }
+    time_ += dt;
 }
 
 double BandedClothSim::maxStretch() const {
@@ -861,6 +899,30 @@ void BandedStrandSim::velocity(int s, int n, float& x, float& y, float& z) const
     x = v.x.v[s % 4]; y = v.y.v[s % 4]; z = v.z.v[s % 4];
 }
 
+void BandedStrandSim::enableFiberDrag(const WindField3D& field, const FiberAir& air) {
+    wind_ = field;
+    air_ = sanitizeFiberAir(air);
+    dragOn_ = air_.density > 0.0f;
+    for (auto& b : bundles_) b.air.assign(cfg_.nodes, Lane4x3{});
+}
+
+FiberDragSample BandedStrandSim::dragAt(int s, int n) const {
+    if (!valid(s, n)) return FiberDragSample{};
+    const auto& b = bundles_[s / 4];
+    const int l = s % 4;
+    const Lane4x3& p = b.chain.now[n];
+    const Lane4x3& a = b.chain.now[std::max(n - 1, 0)];
+    const Lane4x3& c = b.chain.now[std::min(n + 1, cfg_.nodes - 1)];
+    float wx, wy, wz;
+    wind_.sample(p.x.v[l], p.y.v[l], p.z.v[l], time_, wx, wy, wz);
+    const float rx = wx - b.vel[n].x.v[l], ry = wy - b.vel[n].y.v[l], rz = wz - b.vel[n].z.v[l];
+    const float tx = c.x.v[l] - a.x.v[l], ty = c.y.v[l] - a.y.v[l], tz = c.z.v[l] - a.z.v[l];
+    const float t2 = std::max(tx * tx + ty * ty + tz * tz, kMinLength * kMinLength);
+    const float sh = (rx * tx + ry * ty + rz * tz) / t2;
+    const float qx = rx - tx * sh, qy = ry - ty * sh, qz = rz - tz * sh;
+    return fiberDrag(cfg_.fiber.radius, std::sqrt(qx * qx + qy * qy + qz * qz), air_);
+}
+
 void BandedStrandSim::stepBundle(Bundle& b, float h, float damping) {
     auto& c = b.chain;
     const int N = cfg_.nodes;
@@ -875,6 +937,38 @@ void BandedStrandSim::stepBundle(Bundle& b, float h, float damping) {
             Lane4x3& v = b.vel[n];
             for (int l = 0; l < 4; ++l) {
                 if (c.invMass[n].v[l] <= 0.0f) continue;
+                if (dragOn_) {
+                    // The previous vertex has already moved, so take its substep start.
+                    const Lane4x3& before = n > 0 ? c.old[n - 1] : c.old[n];
+                    const Lane4x3& after = c.now[std::min(n + 1, N - 1)];
+                    const float tx = after.x.v[l] - before.x.v[l];
+                    const float ty = after.y.v[l] - before.y.v[l];
+                    const float tz = after.z.v[l] - before.z.v[l];
+                    const float t2 = std::max(tx * tx + ty * ty + tz * tz, kMinLength * kMinLength);
+                    const Lane4x3& w = b.air[n];
+                    float rx = w.x.v[l] - v.x.v[l], ry = w.y.v[l] - v.y.v[l], rz = w.z.v[l] - v.z.v[l];
+                    float sh = (rx * tx + ry * ty + rz * tz) / t2;
+                    const float qx = rx - tx * sh, qy = ry - ty * sh, qz = rz - tz * sh;
+                    const float speed = std::sqrt(qx * qx + qy * qy + qz * qz);
+                    const FiberDragRates rates = fiberDragRates(cfg_.fiber.radius, cfg_.fiber.linearDensity, speed, air_);
+                    const float grip = rates.across * h, slide = rates.along * h;
+                    const float ga = grip / (1.0f + grip), gs = slide / (1.0f + slide);
+                    // Apply the gains after gravity so a falling strand reaches its terminal speed.
+                    rx -= gx; ry -= gy; rz -= gz;
+                    sh -= (gx * tx + gy * ty + gz * tz) / t2;
+                    const float ax = tx * sh, ay = ty * sh, az = tz * sh;
+                    const float dx = (rx - ax) * ga + ax * gs;
+                    const float dy = (ry - ay) * ga + ay * gs;
+                    const float dz = (rz - az) * ga + az * gs;
+                    const bool ok = std::isfinite(dx) && std::isfinite(dy) && std::isfinite(dz);
+                    v.x.v[l] = (v.x.v[l] + gx + (ok ? dx : 0.0f)) * keep;
+                    v.y.v[l] = (v.y.v[l] + gy + (ok ? dy : 0.0f)) * keep;
+                    v.z.v[l] = (v.z.v[l] + gz + (ok ? dz : 0.0f)) * keep;
+                    p.x.v[l] += v.x.v[l] * h;
+                    p.y.v[l] += v.y.v[l] * h;
+                    p.z.v[l] += v.z.v[l] * h;
+                    continue;
+                }
                 v.x.v[l] = (v.x.v[l] + gx) * keep;
                 v.y.v[l] = (v.y.v[l] + gy) * keep;
                 v.z.v[l] = (v.z.v[l] + gz) * keep;
@@ -905,6 +999,20 @@ void BandedStrandSim::step(float dt) {
     const float stretch = std::max(spacing_ / (f.stretchStiffness * h2), stiffest);
     const float bend = std::max(spacing_ * spacing_ * spacing_ / (f.bendingRigidity * h2), stiffest);
     const float damping = f.damping / h;
+    if (dragOn_) {
+        // Sampled serially so that wind callbacks need not be thread-safe.
+        for (int s = 0; s < cfg_.count; ++s) {
+            Bundle& b = bundles_[s / 4];
+            const int l = s % 4;
+            for (int n = 0; n < cfg_.nodes; ++n) {
+                if (b.chain.invMass[n].v[l] <= 0.0f) continue;
+                const Lane4x3& p = b.chain.now[n];
+                float wx, wy, wz;
+                wind_.sample(p.x.v[l], p.y.v[l], p.z.v[l], time_, wx, wy, wz);
+                put3(b.air[n], l, wx, wy, wz);
+            }
+        }
+    }
     forBlocks(pool_, static_cast<int>(bundles_.size()), [&](int b0, int b1) {
         for (int bi = b0; bi < b1; ++bi) {
             auto& b = bundles_[bi];
@@ -913,6 +1021,7 @@ void BandedStrandSim::step(float dt) {
             stepBundle(b, h, damping);
         }
     });
+    time_ += dt;
 }
 
 double BandedStrandSim::maxStretch() const {

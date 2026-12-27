@@ -59,6 +59,7 @@ add_library(mphys STATIC
     src/cloth3d_ext.cpp
     src/cloth3d_p1.cpp
     src/banded_xpbd.cpp
+    src/fiber_drag.cpp
     src/broadphase.cpp
     src/scheduling.cpp
     src/softbody.cpp
@@ -105,7 +106,7 @@ endif()
 
 # Keep AoS and SoA arithmetic identical in the mobile performance paths.
 if(NOT MSVC)
-    set_source_files_properties(src/mobile_perf.cpp src/falling_leaf.cpp src/banded_xpbd.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    set_source_files_properties(src/mobile_perf.cpp src/falling_leaf.cpp src/banded_xpbd.cpp src/fiber_drag.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 # Headless theory verification & benchmark runner
