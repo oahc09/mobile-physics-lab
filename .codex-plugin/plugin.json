@@ -1,0 +1,25 @@
+{
+  "name": "mobile-physics-gym",
+  "version": "1.0.0",
+  "description": "Agent loop for mobile-physics-cpp: audit, run, and compare theme_schema + physics_gym simulations with numeric metrics and 5-frame contact sheets.",
+  "author": {
+    "name": "Hao Cao"
+  },
+  "repository": "https://github.com/oahc09/mobile-physics-lab",
+  "license": "MIT",
+  "skills": "./skills",
+  "interface": {
+    "displayName": "Mobile Physics Gym",
+    "shortDescription": "Tune theme_schema configs with physics_gym numeric + visual verification",
+    "longDescription": "Coarse-grained physics_gym subcommands (doctor, inspect, run, report, guard) for auditing declarative theme configs, running deterministic headless simulations, comparing Before vs After, and rolling back regressions.",
+    "developerName": "Hao Cao",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Local"
+    ],
+    "defaultPrompt": [
+      "Audit samples/themes/lockscreen_badges.json and tune it until physics_gym run passes.",
+      "Compare two physics_gym runs and generate a Before vs After report."
+    ]
+  }
+}

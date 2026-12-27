@@ -1,0 +1,11 @@
+{
+  "name": "mobile-physics-gym",
+  "version": "1.0.0",
+  "description": "Turn a coding agent into a physics-theme tuner for mobile-physics-cpp via the physics_gym doctor/inspect/run/report/guard loop.",
+  "author": {
+    "name": "Hao Cao"
+  },
+  "repository": "https://github.com/oahc09/mobile-physics-lab",
+  "license": "MIT",
+  "skills": "./skills"
+}

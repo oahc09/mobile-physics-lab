@@ -126,3 +126,16 @@ if(TARGET mphys_ext_theme_schema)
     endif()
     add_test(NAME test_theme_schema COMMAND test_theme_schema)
 endif()
+
+if(TARGET mphys_ext_gym)
+    add_executable(test_physics_gym_agent test_physics_gym_agent.cpp)
+    target_link_libraries(test_physics_gym_agent PRIVATE mphys_ext_gym mphys)
+    target_compile_definitions(test_physics_gym_agent PRIVATE
+        MPHYS_GYM_BIN="$<TARGET_FILE:physics_gym>"
+        MPHYS_REPO_DIR="${CMAKE_SOURCE_DIR}")
+    if(NOT MSVC)
+        target_compile_options(test_physics_gym_agent PRIVATE -O2 -Wall -Wextra)
+    endif()
+    add_dependencies(test_physics_gym_agent physics_gym)
+    add_test(NAME test_physics_gym_agent COMMAND test_physics_gym_agent)
+endif()

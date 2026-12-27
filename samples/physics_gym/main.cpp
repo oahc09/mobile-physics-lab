@@ -1,4 +1,7 @@
 #include "mphys_ext/gym/physics_gym.hpp"
+#include "mphys_ext/gym/gym_agent.hpp"
+
+#include <vector>
 
 #include <fstream>
 #include <iostream>
@@ -12,6 +15,7 @@ void usage() {
               << "                   [--render <dir>] [--csv <dir>]\n"
               << "  --render <dir>  write a fixed-camera multi-frame PNG contact sheet per config\n"
               << "  --csv <dir>     write a per-frame CSV trajectory (frame,time_s,...) per config\n"
+              << "Agent subcommands: physics_gym doctor|inspect|run|report|guard --help\n"
               << "Exit codes: 0 = all passed, 2 = some passed==false, 1 = invalid JSON / unknown scene / usage error\n";
 }
 
@@ -40,6 +44,13 @@ int emit(const mphys_gym::Json& j, bool compact, const std::string& outPath, int
 } // namespace
 
 int main(int argc, char** argv) {
+    // Agent subcommands (doctor / inspect / run / report / guard). Legacy flag
+    // invocations never start with a bare word, so they are unaffected.
+    if (argc >= 2 && mphys_gym::agent::isAgentCommand(argv[1])) {
+        std::vector<std::string> args;
+        for (int i = 1; i < argc; ++i) args.push_back(argv[i]);
+        return mphys_gym::agent::runAgentCommand(argv[0], args);
+    }
     bool list = false, useStdin = false, compact = false;
     std::string configPath, outPath;
     mphys_gym::RunOutputs outs;
