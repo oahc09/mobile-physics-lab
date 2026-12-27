@@ -70,6 +70,7 @@ add_library(mphys STATIC
     src/droplet_sph.cpp
     src/waterfall.cpp
     src/aerodynamics.cpp
+    src/falling_leaf.cpp
     src/grass_field.cpp
     src/vehicle_suspension.cpp
     src/fracture.cpp
@@ -103,7 +104,7 @@ endif()
 
 # Keep AoS and SoA arithmetic identical in the mobile performance paths.
 if(NOT MSVC)
-    set_source_files_properties(src/mobile_perf.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    set_source_files_properties(src/mobile_perf.cpp src/falling_leaf.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 # Headless theory verification & benchmark runner

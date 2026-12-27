@@ -20,6 +20,7 @@ add_mphys_test(test_softbody_cosserat test_softbody_cosserat.cpp)
 add_mphys_test(test_fluids_mpm        test_fluids_mpm.cpp)
 add_mphys_test(test_showreel_physics  test_showreel_physics.cpp)
 add_mphys_test(test_aero_grass        test_aero_grass.cpp)
+add_mphys_test(test_falling_leaf      test_falling_leaf.cpp)
 add_mphys_test(test_vehicle_fracture  test_vehicle_fracture.cpp)
 add_mphys_test(test_timestep_budget   test_timestep_budget.cpp)
 
