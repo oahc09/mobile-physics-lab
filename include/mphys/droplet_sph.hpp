@@ -50,6 +50,8 @@ public:
 
     const DropletSphConfig& config() const { return cfg_; }
     const std::vector<DropletParticle2D>& particles() const { return particles_; }
+    // Scripted-scene state access (e.g. screen-glass droplets).
+    std::vector<DropletParticle2D>& mutableParticles() { return particles_; }
     const std::vector<Vec2>& boundaryParticles() const { return boundary_; }
 
     // Shape circularity diagnostics (for zero-gravity blob test)

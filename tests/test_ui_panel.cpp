@@ -148,6 +148,42 @@ int main() {
         check("Scene " + std::to_string(id) + " coupled scene renders and exposes interactions", ok, "");
     }
 
+    // 8. Mobile business cases 28..32 render and accept mobile input commands
+    for (int id = 28; id <= 32; ++id) {
+        mphys_vis::SceneRunner runner;
+        mphys_vis::UiCommand sel;
+        sel.kind = mphys_vis::UiCommandKind::SelectScene;
+        sel.intVal = id;
+        runner.applyUiCommand(sel);
+        for (int i = 0; i < 5; ++i) runner.step(1.0 / 60.0);
+        mphys_vis::UiCommand tilt;
+        tilt.kind = mphys_vis::UiCommandKind::SetFloat;
+        tilt.id = "biz.tilt";
+        tilt.floatVal = 20.0f;
+        runner.applyUiCommand(tilt);
+        for (const char* a : {"biz.shake", "biz.poke", "biz.pinch", "biz.wind", "biz.drag"}) {
+            mphys_vis::UiCommand c;
+            c.kind = mphys_vis::UiCommandKind::TriggerAction;
+            c.id = a;
+            runner.applyUiCommand(c);
+            runner.step(1.0 / 60.0);
+        }
+        for (int i = 0; i < 50; ++i) runner.step(1.0 / 60.0);
+        auto snap = runner.buildSnapshot(1280, 720);
+        float tiltBack = 0.0f;
+        bool listed = false;
+        for (const auto& c : snap.uiPanel.controls) if (c.id == "biz.tilt") tiltBack = c.floatVal;
+        for (const auto& o : snap.uiPanel.scenes) listed = listed || o.id == id;
+        bool drawn = false;
+        if (snap.panels.size() == 1) {
+            const auto& p = snap.panels[0];
+            drawn = p.is3D ? !p.texturedMeshes.empty() : (!p.circles2D.empty() || !p.boxes2D.empty());
+            drawn = drawn && p.badge == "BUSINESS CASE";
+        }
+        const bool ok = runner.currentScene() == id && listed && drawn && std::abs(tiltBack - 20.0f) < 1e-4f;
+        check("Scene " + std::to_string(id) + " business case renders and accepts mobile inputs", ok, "");
+    }
+
     std::cout << "UI Panel Contract: " << passed << " / " << total << " PASSED\n";
     return (passed == total) ? 0 : 1;
 }

@@ -33,6 +33,10 @@ public:
     std::vector<Vec3> exportPositions() const { return pos_; }
 
     const std::vector<Vec3>& positions() const { return pos_; }
+    // Scripted-scene state access (dragging, external contacts). Keep the node count unchanged.
+    std::vector<Vec3>& mutablePositions() { return pos_; }
+    std::vector<Vec3>& mutableVelocities() { return vel_; }
+    const std::vector<Vec3>& velocities() const { return vel_; }
     const SpringChainConfig& config() const { return cfg_; }
 
     // Unit tangent at node i (central difference, endpoints one-sided).

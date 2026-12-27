@@ -84,6 +84,7 @@ add_library(mphys STATIC
     src/metaball2d.cpp
     src/theme_3d.cpp
     src/coupled_scenes.cpp
+    src/business_cases.cpp
     src/mobile_perf.cpp
 )
 add_library(mphys::mphys ALIAS mphys)

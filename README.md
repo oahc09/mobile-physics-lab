@@ -1,7 +1,7 @@
 # Mobile Physics Simulation Theory Verification (C++17)
 
 面向移动端物理仿真的 **零第三方依赖 C++17 完整理论验证、ARM NEON SIMD 向量化、2D/3D 柔体流体与解耦 SDL3 可视化工程**。  
-工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**37 套独立 `ctest` 测试、`physics_verify` 87 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
+工程已实现《移动端物理仿真：核心算法与理论体系》全书全部核心算法模块，通过可编译、可复现的模块化代码与 `ctest` 自动化断言（**40 套独立 `ctest` 测试、`physics_verify` 87 项定量断言**，含 4 个分镜前沿物理模块、4 个业务补齐物理模块、移动端 VAT 顶点动画贴图烘焙、glTF 2.0 资产解析与 Dear ImGui 参数契约测试），在 PC Linux 与 Android NDK `arm64-v8a` 均零警告编译验证通过。
 
 ## 全书算法 100% 覆盖对照表
 
@@ -33,6 +33,7 @@
 | P2 平衡断裂 | 截面内力 + 扭矩联合屈服判据（2D 3-DoF / 3D 6-DoF）与连通图局部静力平衡求解（树链叶凝聚 + 环状核心块 LDL^T 缓存） | `bond_fracture.hpp/.cpp` | `test_bond_fracture` | — |
 | P3 事件流 | 标准化碰撞/开裂/碎裂事件字段、预分配环形缓冲、确定性种子次级发射点 | `physics_events.hpp/.cpp` | `test_physics_events`, `test_physics_events_v2` | — |
 | 耦合交互场景 | 刚柔双向耦合、流固浮力与排水、布料多障碍接触、软体大变形恢复 | `coupled_scenes.hpp/.cpp`, `docs/research/coupled_interactive_scenes.md` | `test_coupled_scenes` (42/42) | Scene 24–27 |
+| 移动端业务案例 | 亚克力流沙与重力感应液体、Q 弹宠物软糖、布料丝带与悬挂饰品、多刚体堆叠与拖甩、水滴浮力波浪与水面触控 | `business_cases.hpp/.cpp`, `docs/research/mobile_business_cases.md` | `test_business_cases` (87/87) | Scene 28–32 |
 | P4 压力求解预研 | 稀疏多色平滑 + 多重网格压力求解基准与 Slang 接入评估（仅调研与独立 PoC，不改主干构建） | `docs/research/p4_multigrid_pressure_and_slang_eval.md`, `docs/research/poc_multigrid_pressure.cpp` | — | — |
 
 
@@ -169,7 +170,7 @@ mobile-physics-cpp/
 │   │   └── src/                       #    scene_runner.cpp（自动定位 assets/models/）
 │   ├── physics_gym/                   #    physics_gym 无头 JSON 评估 CLI（零 SDL3/ImGui，含 configs/ 示例配置）
 │   └── showcase/main.cpp              #    physics_vis 展示程序入口（组装 sample scenes + SDL3/ImGui 后端）
-├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，39 套，含 test_mobile_perf、test_coupled_scenes、test_physics_gym_v2、test_ocean_gerstner、test_sdf_scene、test_curve_vat、test_timestep_budget、test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
+├── tests/                             # 4. 自动化单元测试与回归（核心算法 + 扩展/样本契约，40 套，含 test_business_cases、test_mobile_perf、test_coupled_scenes、test_physics_gym_v2、test_ocean_gerstner、test_sdf_scene、test_curve_vat、test_timestep_budget、test_gltf_asset、test_ui_panel、test_vat_export、test_physics_gym）
 ├── assets/models/                     # 5. 纯静态资源：23 个标准 glTF 2.0 .glb（内嵌 256×256 PNG 纹理、UV、法线），不放源码
 ├── tools/generate_glb_assets.py       # 6. 可复现生成全部 23 个标准 .glb 资产的 Python 脚本（纯 Python，无第三方依赖）
 ├── tools/physics_mobile_bench.cpp     #    移动端性能 A/B 基准（P50/P95/P99、内存、分配、同质量对比）
@@ -289,7 +290,7 @@ cmake --build build-android-arm64 -j
 ./build/physics_vis --gltf assets/models/soft_cushion.glb
 ./build/physics_vis --gltf /path/to/your_model.glb --debug
 
-# 无头离屏截图模式（支持场景 1..21，无需显示服务器，--debug 可叠加物理调试线框/BVH/胶囊体）
+# 无头离屏截图模式（支持场景 1..21、23..32，无需显示服务器，--debug 可叠加物理调试线框/BVH/胶囊体）
 ./build/physics_vis --capture 10 --frames 55 --out biz1.bmp
 ./build/physics_vis --capture 12 --frames 48 --out biz3.bmp
 ```

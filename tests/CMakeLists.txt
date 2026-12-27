@@ -166,3 +166,6 @@ add_mphys_test(test_coupled_scenes test_coupled_scenes.cpp)
 
 # Mobile performance: SoA, NEON, scheduling, sleeping, arena allocation, physics LOD
 add_mphys_test(test_mobile_perf test_mobile_perf.cpp)
+
+# Mobile business cases: acrylic quicksand, squishy pet, ribbon & charm, rigid fling, water touch
+add_mphys_test(test_business_cases test_business_cases.cpp)

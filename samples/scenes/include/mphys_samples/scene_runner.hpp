@@ -13,7 +13,7 @@ public:
     SceneRunner();
     ~SceneRunner();
 
-    void selectScene(int sceneId); // 1..21, 23, 24..27 (10..13 = glTF textured business scenes, 24..27 = coupled scenes)
+    void selectScene(int sceneId); // 1..21, 23, 24..32 (10..13 = glTF textured business scenes, 24..27 = coupled scenes, 28..32 = mobile business cases)
     bool loadExternalGltf(const std::string& gltfPath); // Scene 14: external .glb/.gltf preview + physics
     void reset();
     void step(double dt = 1.0 / 60.0);

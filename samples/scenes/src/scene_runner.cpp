@@ -1,4 +1,5 @@
 #include "mphys_samples/scene_runner.hpp"
+#include "mphys_samples/business_case_view.hpp"
 #include "mphys_samples/coupled_scene_view.hpp"
 
 #include "mphys/cloth.hpp"
@@ -273,6 +274,7 @@ struct SceneRunner::State {
     std::unique_ptr<mphys::ThemeRigid2DWorld> s23Theme;
     int s23ClockId = -1;
     std::unique_ptr<CoupledSceneView> coupled;
+    std::unique_ptr<BusinessCaseView> business;
 
     // Textured glTF assets for Scenes 14-21
     TexAsset aPedestal, aWax, aWaveTank, aCliff, aLabDish;
@@ -395,7 +397,7 @@ bool SceneRunner::loadExternalGltf(const std::string& gltfPath) {
 }
 
 void SceneRunner::selectScene(int sceneId) {
-    sceneId_ = (sceneId == 23 || isCoupledSceneId(sceneId)) ? sceneId : std::max(1, std::min(21, sceneId));
+    sceneId_ = (sceneId == 23 || isCoupledSceneId(sceneId) || isBusinessCaseId(sceneId)) ? sceneId : std::max(1, std::min(21, sceneId));
     camYawOffset_ = 0.0f;
     camPitchOffset_ = 0.0f;
     reset();
@@ -405,11 +407,12 @@ void SceneRunner::selectScene(int sceneId) {
 void SceneRunner::applyUiCommand(const UiCommand& cmd) {
     auto& p = state_->params;
     if (isCoupledSceneId(sceneId_) && state_->coupled && state_->coupled->apply(cmd)) return;
+    if (isBusinessCaseId(sceneId_) && state_->business && state_->business->apply(cmd)) return;
     switch (cmd.kind) {
         case UiCommandKind::SelectScene:
             if (cmd.intVal >= 1 && cmd.intVal <= 21) selectScene(cmd.intVal);
             else if (cmd.intVal == 22 && state_->extLoaded) { sceneId_ = 22; frame_ = 0; }
-            else if (cmd.intVal == 23 || isCoupledSceneId(cmd.intVal)) { selectScene(cmd.intVal); }
+            else if (cmd.intVal == 23 || isCoupledSceneId(cmd.intVal) || isBusinessCaseId(cmd.intVal)) { selectScene(cmd.intVal); }
             return;
         case UiCommandKind::TogglePause:
             togglePause();
@@ -600,6 +603,10 @@ void SceneRunner::reset() {
     if (isCoupledSceneId(sceneId_)) {
         if (!state_->coupled) state_->coupled = std::make_unique<CoupledSceneView>();
         state_->coupled->select(sceneId_);
+    }
+    if (isBusinessCaseId(sceneId_)) {
+        if (!state_->business) state_->business = std::make_unique<BusinessCaseView>();
+        state_->business->select(sceneId_);
     }
 
     // Scene 1
@@ -1173,6 +1180,8 @@ void SceneRunner::step(double dt) {
         state_->s23Theme->step(dt);
     } else if (isCoupledSceneId(sceneId_) && state_->coupled) {
         state_->coupled->step(dt);
+    } else if (isBusinessCaseId(sceneId_) && state_->business) {
+        state_->business->step(dt);
     }
 }
 
@@ -3194,6 +3203,8 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
 
     } else if (isCoupledSceneId(sceneId_) && state_->coupled) {
         state_->coupled->buildPanel(snap, bodyY, bodyH, camYawOffset_, camPitchOffset_, showDebug_);
+    } else if (isBusinessCaseId(sceneId_) && state_->business) {
+        state_->business->buildPanel(snap, bodyY, bodyH, camYawOffset_, camPitchOffset_, showDebug_);
     } else if (sceneId_ == 23 && state_->s23Theme) {
         const auto& world = *state_->s23Theme;
         const auto st = world.computeStats();
@@ -3353,7 +3364,12 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             {24, "24. [Coupled] Rigid-Soft"},
             {25, "25. [Coupled] Fluid-Solid"},
             {26, "26. [Coupled] Cloth Contact"},
-            {27, "27. [Coupled] Softbody Recovery"}
+            {27, "27. [Coupled] Softbody Recovery"},
+            {28, "28. [Case] Acrylic Quicksand Liquid"},
+            {29, "29. [Case] Squishy Pet Gummy"},
+            {30, "30. [Case] Ribbon & Hanging Charm"},
+            {31, "31. [Case] Rigid Stack & Fling"},
+            {32, "32. [Case] Water Droplets & Waves"}
         };
         if (state_->extLoaded) {
             ui.scenes.push_back({22, "22. External --gltf Model"});
@@ -3525,6 +3541,8 @@ FrameSnapshot SceneRunner::buildSnapshot(int width, int height) const {
             addMetric("m.flf",  "Leaf Shards",   std::to_string(state_->s21Fracture->activeLeafCount()), {125, 211, 252, 255});
         } else if (isCoupledSceneId(sceneId_) && state_->coupled) {
             state_->coupled->buildControls(ui);
+        } else if (isBusinessCaseId(sceneId_) && state_->business) {
+            state_->business->buildControls(ui);
         } else if (sceneId_ == 23 && state_->s23Theme) {
             const auto st = state_->s23Theme->computeStats();
             addHeader("h.thm", "Theme Rigid2D Lockscreen");
