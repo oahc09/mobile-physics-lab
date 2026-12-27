@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mphys/frame_arena.hpp"
 #include "mphys/rigid_body.hpp"
 #include "mphys/physics_events.hpp"
 #include <cstdint>
@@ -118,6 +119,18 @@ public:
 
     void wakeAll(std::vector<RigidBody2D>& bodies);
     void wakeBody(std::vector<RigidBody2D>& bodies, int idx);
+    // External impulse / force: wakes the body's island, then changes its velocity.
+    void applyBodyImpulse(std::vector<RigidBody2D>& bodies, int idx, const Vec2& impulse, double angularImpulse = 0.0);
+    void applyBodyForce(std::vector<RigidBody2D>& bodies, int idx, const Vec2& force, double dt, double torque = 0.0);
+
+    // Runtime solver budget (used by PhysicsLODManager); clamped to >= 1.
+    void setSolverBudget(int substeps, int iters) {
+        substeps_ = substeps > 0 ? substeps : 1;
+        iters_ = iters > 0 ? iters : 1;
+    }
+    int substeps() const { return substeps_; }
+    int iterations() const { return iters_; }
+    const FrameArena& frameArena() const { return arena_; }
     static bool allAsleep(const std::vector<RigidBody2D>& bodies);
 
     size_t lastContactCount() const { return contacts_.size(); }
@@ -147,12 +160,9 @@ private:
     FlatContactCache cachePrev_;
     FlatContactCache cacheCurr_;
 
-    // Reusable island-sleeping working buffers
-    std::vector<int> ufParent_;
-    std::vector<double> islandMinTimer_;
-    std::vector<uint8_t> islandAllowSleep_;
-    std::vector<uint8_t> islandWoken_;
-    std::vector<uint8_t> pairTested_;
+    // Per-step island-sleeping scratch lives in a reusable frame arena.
+    FrameArena arena_;
+    int* ufParent_ = nullptr;
 };
 
 // 3. XPBD Rigid Bodies (sub-stepped position solver + velocity-level Coulomb friction)

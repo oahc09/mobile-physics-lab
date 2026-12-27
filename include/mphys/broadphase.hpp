@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mphys/frame_arena.hpp"
+
 #include "mphys/math3d.hpp"
 #include <algorithm>
 #include <cmath>
@@ -94,6 +96,8 @@ public:
 
     // Query all overlapping leaf pairs (checked against tight AABBs for 0 false positives)
     std::vector<BroadphasePair> queryPairs() const;
+    // Same result as queryPairs(), reusing caller storage and arena scratch.
+    void queryPairsInto(std::vector<BroadphasePair>& out, FrameArena& scratch) const;
 
     // Query all objectIds whose tightBox overlaps queryBox
     void queryAABB(const AABB3D& queryBox, std::vector<int>& outObjectIds) const;
@@ -123,6 +127,7 @@ class SweepAndPrune3D {
 public:
     void update(const std::vector<AABB3D>& boxes);
     std::vector<BroadphasePair> queryPairs() const;
+    void queryPairsInto(std::vector<BroadphasePair>& out, FrameArena& scratch) const;
 
 private:
     struct Endpoint {

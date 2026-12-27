@@ -106,9 +106,6 @@ public:
     // contact with the elastic constraints.
     void setIterationHook(CouplingFn fn) { iterHook_ = std::move(fn); }
     void setVelocityRetention(double r) { retention_ = r; }
-    std::vector<Vec3>& mutablePositions() { return pos_; }
-    const std::vector<Vec3>& velocities() const { return vel_; }
-    std::vector<Vec3>& mutableVelocities() { return vel_; }
     void setInvMass(int i, double w) { mesh_.invMass[static_cast<size_t>(i)] = w; }
 
 private:

@@ -84,6 +84,7 @@ add_library(mphys STATIC
     src/metaball2d.cpp
     src/theme_3d.cpp
     src/coupled_scenes.cpp
+    src/mobile_perf.cpp
 )
 add_library(mphys::mphys ALIAS mphys)
 set_target_properties(mphys PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -99,11 +100,23 @@ else()
     target_compile_options(mphys PRIVATE -O2 -Wall -Wextra)
 endif()
 
+# Keep AoS and SoA arithmetic identical in the mobile performance paths.
+if(NOT MSVC)
+    set_source_files_properties(src/mobile_perf.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
 # Headless theory verification & benchmark runner
 add_executable(physics_verify src/main.cpp)
 target_link_libraries(physics_verify PRIVATE mphys)
 if(NOT MSVC)
     target_compile_options(physics_verify PRIVATE -O2 -Wall -Wextra)
+endif()
+
+# Mobile performance A/B benchmark (zero deps; PC Linux and Android NDK)
+add_executable(physics_mobile_bench tools/physics_mobile_bench.cpp)
+target_link_libraries(physics_mobile_bench PRIVATE mphys)
+if(NOT MSVC)
+    target_compile_options(physics_mobile_bench PRIVATE -O2 -Wall -Wextra)
 endif()
 
 # ============================================================================

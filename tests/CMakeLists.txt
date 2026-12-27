@@ -163,3 +163,6 @@ add_mphys_test(test_collision_audit_fixes test_collision_audit_fixes.cpp)
 
 # Coupled interactive scenes: rigid-soft, fluid-solid, cloth contact, softbody recovery
 add_mphys_test(test_coupled_scenes test_coupled_scenes.cpp)
+
+# Mobile performance: SoA, NEON, scheduling, sleeping, arena allocation, physics LOD
+add_mphys_test(test_mobile_perf test_mobile_perf.cpp)
