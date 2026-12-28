@@ -185,3 +185,5 @@ add_mphys_test(test_pbmpm2d test_pbmpm2d.cpp)
 # S4 dynamic heightfield exact raycast and particle CCD
 add_mphys_test(test_heightfield_ccd test_heightfield_ccd.cpp)
 add_mphys_test(test_bit_exact_snapshot test_bit_exact_snapshot.cpp)
+# S6 zero-copy water surface/bed export views and CPU caustics operator
+add_mphys_test(test_water_caustics test_water_caustics.cpp)

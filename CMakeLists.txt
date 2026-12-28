@@ -63,6 +63,7 @@ add_library(mphys STATIC
     src/fiber_drag.cpp
     src/pbmpm2d.cpp
     src/heightfield_ccd.cpp
+    src/water_caustics.cpp
     src/broadphase.cpp
     src/scheduling.cpp
     src/softbody.cpp
