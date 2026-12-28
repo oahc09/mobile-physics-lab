@@ -180,3 +180,5 @@ add_mphys_test(test_fiber_drag test_fiber_drag.cpp)
 # Physika P5: eigen-free fast screen + volume-preserving softbody plasticity
 add_mphys_test(test_softbody_plasticity test_softbody_plasticity.cpp)
 add_mphys_test(test_cloth_untangle test_cloth_untangle.cpp)
+# M1 EA SEED PB-MPM 2D unified multi-material solver
+add_mphys_test(test_pbmpm2d test_pbmpm2d.cpp)
