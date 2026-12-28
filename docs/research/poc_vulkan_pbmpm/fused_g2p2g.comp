@@ -1,0 +1,265 @@
+// -----------------------------------------------------------------------------
+// Derived from EA SEED PB-MPM g2p2g.wgsl (BSD-3-Clause, see LICENSE.EA-SEED.txt).
+// Pass 4/4: single-pass fused G2P -> constitutive XPBD-style projection -> P2G.
+//   * one workgroup == up to 64 particles of one 6x6 bukkit
+//   * 8x8 node tile (6x6 active + 1-node halo) held in shared memory
+//   * P2G accumulation uses shared int32 fixed-point atomicAdd
+//   * tile flushed once to the global grid with global int32 atomicAdd
+//     (atomics are still needed globally because neighbouring tiles overlap in
+//      the halo and because a dense bukkit is split across several workgroups)
+//   * the flush also clears the third grid buffer, which becomes the destination
+//     two iterations later (3-way rotation), removing a per-iteration clear.
+// Dispatch: vkCmdDispatchIndirect(indirectArgs) produced by bukkit_allocate.
+// -----------------------------------------------------------------------------
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbmpm_common.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 1) buffer Particles { Particle particles[]; };
+layout(std430, set = 0, binding = 2) readonly buffer GridSrc { int gridSrc[]; };
+layout(std430, set = 0, binding = 3) buffer GridDst { int gridDst[]; };
+layout(std430, set = 0, binding = 4) buffer GridToClear { int gridToClear[]; };
+layout(std430, set = 0, binding = 5) readonly buffer ThreadData { BukkitThreadData threadData[]; };
+layout(std430, set = 0, binding = 6) readonly buffer BukkitParticleData { uint bukkitParticleData[]; };
+layout(std430, set = 0, binding = 7) readonly buffer Shapes { SimShape shapes[]; };
+layout(std430, set = 0, binding = 8) buffer FreeList { int freeList[]; }; // [0] count, [1..] indices
+
+// 64 nodes * 4 channels * 4 B = 1024 B each, 2048 B total.
+shared int s_tileSrc[TILE_NODES * 4];
+shared int s_tileDst[TILE_NODES * 4];
+
+void main() {
+    uint lid = gl_LocalInvocationIndex;
+    BukkitThreadData td = threadData[gl_WorkGroupID.x];
+
+    ivec2 origin = BUKKIT_SIZE * ivec2(int(td.bukkitX), int(td.bukkitY)) - ivec2(HALO);
+    ivec2 idInTile = ivec2(int(lid) % TILE_EDGE, int(lid) / TILE_EDGE);
+    ivec2 node = idInTile + origin;
+    int tileIdx = localNodeIndex(idInTile);
+    bool nodeValid = all(greaterThanEqual(node, ivec2(0))) && all(lessThanEqual(node, ivec2(pc.gridSize)));
+
+    // ---- 1. Load + grid update: decode, normalise by mass, collide ----
+    float dx = 0.0, dy = 0.0, w = 0.0, v = 0.0;
+    if (nodeValid) {
+        uint a = gridNodeIndex(uvec2(node));
+        dx = decodeFixed(gridSrc[a + 0u]);
+        dy = decodeFixed(gridSrc[a + 1u]);
+        w  = decodeFixed(gridSrc[a + 2u]);
+        v  = decodeFixed(gridSrc[a + 3u]);
+
+        if (w < 1e-5) {
+            dx = 0.0; dy = 0.0;
+        } else {
+            dx /= w; dy /= w;
+        }
+        vec2 gd = vec2(dx, dy);
+        vec2 gp = vec2(node);
+
+        for (uint s = 0u; s < pc.shapeCount; ++s) {
+            SimShape shape = shapes[s];
+            if (int(shape.functionality) != FUNC_COLLIDER) continue;
+            CollideResult c = collideShape(shape, gp + gd);
+            if (c.collides) {
+                float gap = min(0.0, dot(c.normal, c.pointOnCollider - gp));
+                float pen = dot(c.normal, gd) - gap;
+                gd -= max(pen, 0.0) * c.normal;
+            }
+        }
+
+        vec2 disp = gp + gd;
+        vec2 diff = projectInsideGuardian(disp, float(GUARDIAN_SIZE + 1)) - disp;
+        if (diff.x != 0.0) { gd.x = 0.0; gd.y = mix(gd.y, 0.0, pc.borderFriction); }
+        if (diff.y != 0.0) { gd.y = 0.0; gd.x = mix(gd.x, 0.0, pc.borderFriction); }
+        dx = gd.x; dy = gd.y;
+    }
+
+    s_tileSrc[tileIdx + 0] = encodeFixed(dx);
+    s_tileSrc[tileIdx + 1] = encodeFixed(dy);
+    s_tileSrc[tileIdx + 2] = encodeFixed(w);
+    s_tileSrc[tileIdx + 3] = encodeFixed(v);
+    // Vulkan does not guarantee zero-initialised shared memory (WebGPU does).
+    s_tileDst[tileIdx + 0] = 0;
+    s_tileDst[tileIdx + 1] = 0;
+    s_tileDst[tileIdx + 2] = 0;
+    s_tileDst[tileIdx + 3] = 0;
+    barrier();
+
+    // ---- 2. Per-particle G2P, integration, projection, P2G ----
+    if (lid < td.rangeCount) {
+        uint pi = bukkitParticleData[td.rangeStart + lid];
+        Particle p = particles[pi];
+        vec2 pos = p.position;
+        QuadWeights q = quadraticWeights(pos);
+        int mat = int(p.material);
+
+        if (pc.iteration != 0u) {
+            // G2P from shared tile
+            mat2 B = mat2(0.0);
+            vec2 d = vec2(0.0);
+            float vol = 0.0;
+            for (int i = 0; i < 3; ++i) {
+                for (int j = 0; j < 3; ++j) {
+                    float wgt = q.wx[i].x * q.wy[j].y;
+                    ivec2 gn = q.base + ivec2(i, j);
+                    int li = localNodeIndex(gn - origin);
+                    vec2 wd = wgt * vec2(decodeFixed(s_tileSrc[li + 0]), decodeFixed(s_tileSrc[li + 1]));
+                    vec2 off = vec2(gn) - pos + 0.5;
+                    B += outer2(wd, off);
+                    d += wd;
+                    if (pc.useGridVolumeForLiquid != 0u) {
+                        vol += wgt * decodeFixed(s_tileSrc[li + 3]);
+                    }
+                }
+            }
+            if (pc.useGridVolumeForLiquid != 0u && vol > 0.0) {
+                vol = 1.0 / vol;
+                if (vol < 1.0) p.liquidDensity = mix(p.liquidDensity, vol, 0.1);
+            }
+            p.deformationDisplacement = B * 4.0;
+            p.displacement = d;
+
+            // Integration on the last iteration
+            if (pc.iteration == pc.iterationCount - 1u) {
+                if (mat == MAT_LIQUID) {
+                    // det(I + D) ~= 1 + tr(D)
+                    p.liquidDensity *= (tr2(p.deformationDisplacement) + 1.0);
+                    p.liquidDensity = max(p.liquidDensity, 0.05);
+                } else {
+                    p.deformationGradient = (mat2(1.0) + p.deformationDisplacement) * p.deformationGradient;
+                    SVDResult r = svd2(p.deformationGradient);
+                    r.Sigma = clamp(r.Sigma, vec2(0.1), vec2(10000.0));
+
+                    if (mat == MAT_SAND) {
+                        // Drucker-Prager (Klar et al. 2016)
+                        float sinPhi = sin(pc.frictionAngle / 180.0 * 3.14159265);
+                        float alpha = sqrt(2.0 / 3.0) * 2.0 * sinPhi / (3.0 - sinPhi);
+                        float beta = 0.5;
+                        vec2 eDiag = log(max(abs(r.Sigma), vec2(1e-6)));
+                        float trace = eDiag.x + eDiag.y + p.logJp;
+                        vec2 eHat = eDiag - vec2(trace / 2.0);
+                        float frob = length(eHat);
+                        if (trace >= 0.0) {
+                            r.Sigma = vec2(1.0);
+                            p.logJp = beta * trace;
+                        } else {
+                            p.logJp = 0.0;
+                            float deltaGamma = frob + (pc.elasticityRatio + 1.0) * trace * alpha;
+                            if (deltaGamma > 0.0 && frob > 0.0) {
+                                vec2 h = eDiag - deltaGamma / frob * (eDiag - vec2(trace * 0.5));
+                                r.Sigma = exp(h);
+                            }
+                        }
+                    } else if (mat == MAT_VISCO) {
+                        float yieldSurface = exp(1.0 - pc.plasticity);
+                        float J = r.Sigma.x * r.Sigma.y;
+                        r.Sigma = clamp(r.Sigma, vec2(1.0 / yieldSurface), vec2(yieldSurface));
+                        float newJ = r.Sigma.x * r.Sigma.y;
+                        r.Sigma *= sqrt(J / newJ);
+                    }
+                    p.deformationGradient = r.U * diag2(r.Sigma) * r.Vt;
+                }
+
+                p.position += p.displacement;
+
+                if (pc.mouseActivation > 0.0) {
+                    vec2 off = p.position - pc.mousePosition;
+                    float len = max(length(off), 0.0001);
+                    if (len < pc.mouseRadius) {
+                        if (int(pc.mouseFunction) == MOUSE_PUSH) {
+                            p.displacement += off / len * pc.mouseActivation;
+                        } else if (int(pc.mouseFunction) == MOUSE_GRAB) {
+                            p.displacement = pc.mouseVelocity * pc.deltaTime;
+                        }
+                    }
+                }
+
+                p.displacement.y -= float(pc.gridSize.y) * pc.gravityStrength * pc.deltaTime * pc.deltaTime;
+
+                atomicMax(freeList[0], 0);
+                for (uint s = 0u; s < pc.shapeCount; ++s) {
+                    SimShape shape = shapes[s];
+                    if (int(shape.functionality) == FUNC_COLLIDER) {
+                        CollideResult c = collideShape(shape, p.position);
+                        if (c.collides) p.displacement -= c.penetration * c.normal;
+                    }
+                    if (int(shape.functionality) == FUNC_DRAIN) {
+                        if (collideShape(shape, p.position).collides) {
+                            p.enabled = 0.0;
+                            int fi = atomicAdd(freeList[0], 1);
+                            freeList[1 + fi] = int(pi);
+                        }
+                    }
+                }
+                p.position = projectInsideGuardian(p.position, float(GUARDIAN_SIZE));
+            }
+            particles[pi] = p;
+        }
+
+        // ---- Constitutive projection (every iteration) ----
+        if (mat == MAT_LIQUID) {
+            mat2 dev = -1.0 * (p.deformationDisplacement + transpose(p.deformationDisplacement));
+            p.deformationDisplacement += pc.liquidViscosity * 0.5 * dev;
+            float alpha = 0.5 * (1.0 / p.liquidDensity - tr2(p.deformationDisplacement) - 1.0);
+            p.deformationDisplacement += pc.liquidRelaxation * alpha * mat2(1.0);
+        } else if (mat == MAT_ELASTIC || mat == MAT_VISCO) {
+            mat2 F = (mat2(1.0) + p.deformationDisplacement) * p.deformationGradient;
+            SVDResult r = svd2(F);
+            float df = det2(F);
+            float cdf = clamp(abs(df), 0.1, 1000.0);
+            mat2 Qm = (1.0 / (sign(df) * sqrt(cdf))) * F;
+            mat2 tgt = pc.elasticityRatio * (r.U * r.Vt) + (1.0 - pc.elasticityRatio) * Qm;
+            mat2 diff = (tgt * inverse2(p.deformationGradient) - mat2(1.0)) - p.deformationDisplacement;
+            p.deformationDisplacement += pc.elasticRelaxation * diff;
+        } else if (mat == MAT_SAND) {
+            mat2 F = (mat2(1.0) + p.deformationDisplacement) * p.deformationGradient;
+            SVDResult r = svd2(F);
+            if (p.logJp == 0.0) r.Sigma = clamp(r.Sigma, vec2(1.0), vec2(1000.0));
+            float df = det2(F);
+            float cdf = clamp(abs(df), 0.1, 1.0);
+            mat2 Qm = (1.0 / (sign(df) * sqrt(cdf))) * F;
+            mat2 tgt = pc.elasticityRatio * (r.U * diag2(r.Sigma) * r.Vt) + (1.0 - pc.elasticityRatio) * Qm;
+            mat2 diff = (tgt * inverse2(p.deformationGradient) - mat2(1.0)) - p.deformationDisplacement;
+            p.deformationDisplacement += pc.elasticRelaxation * diff;
+            mat2 dev = -1.0 * (p.deformationDisplacement + transpose(p.deformationDisplacement));
+            p.deformationDisplacement += pc.liquidViscosity * 0.5 * dev;
+        }
+
+        // ---- P2G into shared tile (fixed-point shared atomics) ----
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                float wgt = q.wx[i].x * q.wy[j].y;
+                ivec2 gn = q.base + ivec2(i, j);
+                ivec2 ln = gn - origin;
+                // Defensive: skip nodes outside this tile (should not happen for in-bukkit particles).
+                if (any(lessThan(ln, ivec2(0))) || any(greaterThanEqual(ln, ivec2(TILE_EDGE)))) continue;
+                int li = localNodeIndex(ln);
+                vec2 off = vec2(gn) - pos + 0.5;
+                float wm = wgt * p.mass;
+                vec2 mom = wm * (p.displacement + p.deformationDisplacement * off);
+                atomicAdd(s_tileDst[li + 0], encodeFixed(mom.x));
+                atomicAdd(s_tileDst[li + 1], encodeFixed(mom.y));
+                atomicAdd(s_tileDst[li + 2], encodeFixed(wm));
+                if (pc.useGridVolumeForLiquid != 0u) {
+                    atomicAdd(s_tileDst[li + 3], encodeFixed(p.volume * wgt));
+                }
+            }
+        }
+    }
+
+    barrier();
+
+    // ---- 3. Coalesced flush of the tile to the global grid ----
+    if (nodeValid) {
+        uint a = gridNodeIndex(uvec2(node));
+        atomicAdd(gridDst[a + 0u], s_tileDst[tileIdx + 0]);
+        atomicAdd(gridDst[a + 1u], s_tileDst[tileIdx + 1]);
+        atomicAdd(gridDst[a + 2u], s_tileDst[tileIdx + 2]);
+        atomicAdd(gridDst[a + 3u], s_tileDst[tileIdx + 3]);
+        gridToClear[a + 0u] = 0;
+        gridToClear[a + 1u] = 0;
+        gridToClear[a + 2u] = 0;
+        gridToClear[a + 3u] = 0;
+    }
+}

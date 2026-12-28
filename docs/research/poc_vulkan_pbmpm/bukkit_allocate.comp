@@ -1,0 +1,45 @@
+// -----------------------------------------------------------------------------
+// Derived from EA SEED PB-MPM bukkitAllocate.wgsl (BSD-3-Clause, see LICENSE.EA-SEED.txt).
+// Pass 2/4: turn per-bukkit counts into (a) contiguous particle-index ranges and
+// (b) one BukkitThreadData record per fused-pass workgroup (<= 64 particles each).
+// EA does this with two global atomic counters instead of an explicit prefix sum;
+// the result is equivalent to an exclusive scan over non-empty bukkits.
+// Dispatch: (ceil(bukkitCountX/8), ceil(bukkitCountY/8)) groups of 8x8.
+// Host clears allocators[0..1] and sets indirectArgs = (0, 1, 1) beforehand.
+// indirectArgs is later consumed by vkCmdDispatchIndirect for the fused pass.
+// -----------------------------------------------------------------------------
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbmpm_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 2) readonly buffer BukkitCounts { uint bukkitCounts[]; };
+// [0] = workgroup counter (-> indirectArgs.x), [1] = particle-slot allocator
+layout(std430, set = 0, binding = 3) buffer Allocators { uint allocators[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer ThreadData { BukkitThreadData threadData[]; };
+layout(std430, set = 0, binding = 5) writeonly buffer BukkitIndexStart { uint bukkitIndexStart[]; };
+layout(std430, set = 0, binding = 6) buffer IndirectArgs { uint indirectArgs[]; }; // (x, y, z)
+
+void main() {
+    uvec2 b = gl_GlobalInvocationID.xy;
+    if (b.x >= pc.bukkitCountX || b.y >= pc.bukkitCountY) return;
+
+    uint bi = bukkitIndex(b);
+    uint count = bukkitCounts[bi];
+    if (count == 0u) { bukkitIndexStart[bi] = 0u; return; }
+
+    uint groups = (count + uint(WG_SIZE) - 1u) / uint(WG_SIZE);
+    uint residual = count % uint(WG_SIZE);
+
+    uint groupStart = atomicAdd(allocators[0], groups);
+    uint slotStart  = atomicAdd(allocators[1], count);
+    bukkitIndexStart[bi] = slotStart;
+
+    for (uint i = 0u; i < groups; ++i) {
+        uint n = uint(WG_SIZE);
+        if (residual != 0u && i == groups - 1u) n = residual;
+        threadData[groupStart + i] = BukkitThreadData(slotStart + i * uint(WG_SIZE), n, b.x, b.y);
+    }
+    atomicMax(indirectArgs[0], groupStart + groups);
+}

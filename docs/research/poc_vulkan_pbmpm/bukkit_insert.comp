@@ -1,0 +1,29 @@
+// -----------------------------------------------------------------------------
+// Derived from EA SEED PB-MPM bukkitInsert.wgsl (BSD-3-Clause, see LICENSE.EA-SEED.txt).
+// Pass 3/4: scatter particle indices into the per-bukkit ranges.
+// Dispatch: ceil(particleCapacity / 64) groups of 64.
+// -----------------------------------------------------------------------------
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "pbmpm_common.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 1) readonly buffer Particles { Particle particles[]; };
+layout(std430, set = 0, binding = 2) buffer InsertCounters { uint insertCounters[]; };
+layout(std430, set = 0, binding = 5) readonly buffer BukkitIndexStart { uint bukkitIndexStart[]; };
+layout(std430, set = 0, binding = 7) writeonly buffer BukkitParticleData { uint bukkitParticleData[]; };
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.particleCapacity) return;
+    Particle p = particles[id];
+    if (p.enabled == 0.0) return;
+
+    ivec2 b = positionToBukkit(p.position);
+    if (any(lessThan(b, ivec2(0))) || uint(b.x) >= pc.bukkitCountX || uint(b.y) >= pc.bukkitCountY) return;
+
+    uint bi = bukkitIndex(uvec2(b));
+    uint slot = atomicAdd(insertCounters[bi], 1u);
+    bukkitParticleData[bukkitIndexStart[bi] + slot] = id;
+}
