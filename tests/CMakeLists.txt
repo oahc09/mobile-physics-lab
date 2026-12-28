@@ -176,3 +176,6 @@ add_mphys_test(test_banded_xpbd test_banded_xpbd.cpp)
 
 # S3 Reynolds-dependent cylindrical fiber drag and shared wind field
 add_mphys_test(test_fiber_drag test_fiber_drag.cpp)
+
+# Physika P5: eigen-free fast screen + volume-preserving softbody plasticity
+add_mphys_test(test_softbody_plasticity test_softbody_plasticity.cpp)

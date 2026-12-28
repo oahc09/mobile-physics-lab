@@ -1,6 +1,8 @@
 #pragma once
 
 #include "mphys/math3d.hpp"
+#include "mphys/softbody_plasticity.hpp"
+#include <cstdint>
 #include <functional>
 #include <utility>
 #include <vector>
@@ -108,7 +110,27 @@ public:
     void setVelocityRetention(double r) { retention_ = r; }
     void setInvMass(int i, double w) { mesh_.invMass[static_cast<size_t>(i)] = w; }
 
+    // ---- Opt-in volume-preserving plasticity (Physika P5). Disabled by default: step() is unchanged. ----
+    // Allocates per-tet plastic state once. Edge rest lengths follow the plastic rest shape
+    // (averaged over incident tets); tet rest volumes stay at the bind volume (det F_p = 1).
+    void enablePlasticity(const SoftBodyPlasticityParams& params = {});
+    void disablePlasticity();
+    bool plasticityEnabled() const { return plasticityEnabled_; }
+    void setPlasticityParams(const SoftBodyPlasticityParams& params) { plasticParams_ = params; }
+    const SoftBodyPlasticityParams& plasticityParams() const { return plasticParams_; }
+    // Counters of the most recent step().
+    const SoftBodyPlasticityStats& plasticityStats() const { return plasticStats_; }
+    // Reset plastic rest shape and history to the bind state (keeps allocations).
+    void resetPlasticState();
+    double maxPlasticDetError() const;      // max |det(F_p) - 1| over tets
+    double plasticRestVolumeRatio() const;  // sum of plastic rest volumes / bind volume
+    double maxAccumulatedPlasticStrain() const;
+    double maxEdgeRestChange() const;
+
 private:
+    void applyPlasticFlow();
+    void rebuildPlasticEdgeRest();
+
     TetMesh3D mesh_;
     std::vector<Vec3> pos_;
     std::vector<Vec3> vel_;
@@ -118,6 +140,18 @@ private:
     double retention_ = 0.9985;
     CouplingFn coupling_;
     CouplingFn iterHook_;
+
+    bool plasticityEnabled_ = false;
+    SoftBodyPlasticityParams plasticParams_;
+    SoftBodyPlasticityStats plasticStats_;
+    std::vector<Vec3> prevScratch_;
+    std::vector<Mat3> bindInv_;        // Dm^-1 at bind
+    std::vector<Mat3> plasticInv_;     // M = F_p^-1 Dm^-1
+    std::vector<double> plasticHistory_;
+    std::vector<int> tetEdges_;        // 6 global edge indices per tet: (0,1)(0,2)(0,3)(1,2)(1,3)(2,3)
+    std::vector<double> plasticEdgeRest_;
+    std::vector<double> edgeAccum_;
+    std::vector<int> edgeCount_;
 };
 
 // --- VBD 3D Tetrahedral Soft Body (Vertex Block Descent: 3x3 Local Newton + Graph Coloring) ---

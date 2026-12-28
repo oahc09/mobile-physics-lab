@@ -1,6 +1,7 @@
 #include "mphys/softbody.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include <map>
 #include <utility>
@@ -293,7 +294,15 @@ void XPBDTetSoftBody::step(double dt, int substeps, int iterations, double gravi
     const double alphaE = edgeCompliance_ / (h * h);
     const double alphaV = volCompliance_ / (h * h);
     const size_t n = pos_.size();
-    std::vector<Vec3> prev(n);
+    // Plasticity path reuses a preallocated scratch so steady-state stepping does not allocate.
+    std::vector<Vec3> prevLocal;
+    if (plasticityEnabled_) {
+        if (prevScratch_.size() != n) prevScratch_.resize(n);
+        plasticStats_ = SoftBodyPlasticityStats{};
+    } else {
+        prevLocal.resize(n);
+    }
+    std::vector<Vec3>& prev = plasticityEnabled_ ? prevScratch_ : prevLocal;
 
     for (int sub = 0; sub < substeps; ++sub) {
         for (size_t i = 0; i < n; ++i) {
@@ -306,7 +315,8 @@ void XPBDTetSoftBody::step(double dt, int substeps, int iterations, double gravi
 
         for (int it = 0; it < iterations; ++it) {
             // 1. Edge distance constraints
-            for (const auto& e : mesh_.edges) {
+            for (size_t ei = 0; ei < mesh_.edges.size(); ++ei) {
+                const auto& e = mesh_.edges[ei];
                 double wA = mesh_.invMass[e.a];
                 double wB = mesh_.invMass[e.b];
                 double wSum = wA + wB;
@@ -314,7 +324,8 @@ void XPBDTetSoftBody::step(double dt, int substeps, int iterations, double gravi
                 Vec3 diff = pos_[e.a] - pos_[e.b];
                 double len = diff.len();
                 if (len < 1e-12) continue;
-                double C = len - e.restLen;
+                const double restLen = plasticityEnabled_ ? plasticEdgeRest_[ei] : e.restLen;
+                double C = len - restLen;
                 double dLam = -C / (wSum + alphaE);
                 Vec3 corr = diff * (dLam / len);
                 pos_[e.a] += corr * wA;
@@ -361,6 +372,8 @@ void XPBDTetSoftBody::step(double dt, int substeps, int iterations, double gravi
 
         if (coupling_) coupling_(pos_, prev, h);
 
+        if (plasticityEnabled_) applyPlasticFlow();
+
         for (size_t i = 0; i < n; ++i) {
             if (mesh_.invMass[i] > 0.0) {
                 vel_[i] = (pos_[i] - prev[i]) * (1.0 / h);
@@ -368,6 +381,164 @@ void XPBDTetSoftBody::step(double dt, int substeps, int iterations, double gravi
             }
         }
     }
+}
+
+namespace {
+Mat3 tetEdgeMatrix(const std::vector<Vec3>& p, const Tet4& t) {
+    Mat3 d;
+    for (int k = 0; k < 3; ++k) {
+        const Vec3 e = p[static_cast<size_t>(t.v[k + 1])] - p[static_cast<size_t>(t.v[0])];
+        d.m[0][k] = e.x;
+        d.m[1][k] = e.y;
+        d.m[2][k] = e.z;
+    }
+    return d;
+}
+constexpr int kTetEdgePairs[6][2] = {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}};
+} // namespace
+
+void XPBDTetSoftBody::enablePlasticity(const SoftBodyPlasticityParams& params) {
+    plasticParams_ = params;
+    const size_t nt = mesh_.tets.size();
+    bindInv_.assign(nt, Mat3::identity());
+    plasticInv_.assign(nt, Mat3::identity());
+    plasticHistory_.assign(nt, 0.0);
+    tetEdges_.assign(nt * 6, -1);
+    plasticEdgeRest_.resize(mesh_.edges.size());
+    edgeAccum_.assign(mesh_.edges.size(), 0.0);
+    edgeCount_.assign(mesh_.edges.size(), 0);
+    prevScratch_.assign(pos_.size(), Vec3{0.0, 0.0, 0.0});
+    for (size_t t = 0; t < nt; ++t) {
+        const Tet4& tet = mesh_.tets[t];
+        Mat3 dm = tetEdgeMatrix(mesh_.restPos, tet);
+        Mat3 inv;
+        if (invert3(dm, inv)) bindInv_[t] = inv;
+        plasticInv_[t] = bindInv_[t];
+        for (int q = 0; q < 6; ++q) {
+            int a = tet.v[kTetEdgePairs[q][0]], b = tet.v[kTetEdgePairs[q][1]];
+            if (a > b) std::swap(a, b);
+            for (size_t ei = 0; ei < mesh_.edges.size(); ++ei) {
+                if (mesh_.edges[ei].a == a && mesh_.edges[ei].b == b) {
+                    tetEdges_[t * 6 + static_cast<size_t>(q)] = static_cast<int>(ei);
+                    break;
+                }
+            }
+        }
+    }
+    plasticityEnabled_ = true;
+    plasticStats_ = SoftBodyPlasticityStats{};
+    // Bind state: keep the authored rest lengths exactly (bit-identical elastic behaviour).
+    for (size_t ei = 0; ei < mesh_.edges.size(); ++ei) plasticEdgeRest_[ei] = mesh_.edges[ei].restLen;
+}
+
+void XPBDTetSoftBody::disablePlasticity() {
+    plasticityEnabled_ = false;
+    plasticStats_ = SoftBodyPlasticityStats{};
+}
+
+void XPBDTetSoftBody::resetPlasticState() {
+    if (!plasticityEnabled_) return;
+    plasticInv_ = bindInv_;
+    std::fill(plasticHistory_.begin(), plasticHistory_.end(), 0.0);
+    for (size_t ei = 0; ei < mesh_.edges.size(); ++ei) plasticEdgeRest_[ei] = mesh_.edges[ei].restLen;
+}
+
+void XPBDTetSoftBody::rebuildPlasticEdgeRest() {
+    const size_t ne = mesh_.edges.size();
+    std::fill(edgeAccum_.begin(), edgeAccum_.end(), 0.0);
+    std::fill(edgeCount_.begin(), edgeCount_.end(), 0);
+    for (size_t t = 0; t < mesh_.tets.size(); ++t) {
+        Mat3 mInv;
+        if (!invert3(plasticInv_[t], mInv)) continue;
+        // Plastic rest map: X -> M^-1 Dm^-1 X (identity at bind).
+        // M = Dm^-1 F_p^-1, so F_p = M^-1 Dm^-1 = M^-1 bindInv (identity at bind).
+        const Mat3 map = mInv * bindInv_[t];
+        const Tet4& tet = mesh_.tets[t];
+        for (int q = 0; q < 6; ++q) {
+            const int ei = tetEdges_[t * 6 + static_cast<size_t>(q)];
+            if (ei < 0) continue;
+            const Vec3 dx = mesh_.restPos[static_cast<size_t>(tet.v[kTetEdgePairs[q][1]])] -
+                            mesh_.restPos[static_cast<size_t>(tet.v[kTetEdgePairs[q][0]])];
+            const double len = (map * dx).len();
+            if (!std::isfinite(len) || !(len > 0.0)) continue;
+            edgeAccum_[static_cast<size_t>(ei)] += len;
+            edgeCount_[static_cast<size_t>(ei)] += 1;
+        }
+    }
+    for (size_t ei = 0; ei < ne; ++ei) {
+        plasticEdgeRest_[ei] = edgeCount_[ei] > 0 ? edgeAccum_[ei] / edgeCount_[ei] : mesh_.edges[ei].restLen;
+    }
+}
+
+void XPBDTetSoftBody::applyPlasticFlow() {
+    bool anyYield = false;
+    for (size_t t = 0; t < mesh_.tets.size(); ++t) {
+        const Mat3 ds = tetEdgeMatrix(pos_, mesh_.tets[t]);
+        const PlasticFlowResult r =
+            plasticFlowMetric(plasticInv_[t], ds, plasticHistory_[t], plasticParams_);
+        switch (r) {
+            case PlasticFlowResult::Screened:
+                ++plasticStats_.fastScreenSkippedCount;
+                break;
+            case PlasticFlowResult::Elastic:
+                ++plasticStats_.eigendecompCount;
+                break;
+            case PlasticFlowResult::Yielded:
+                ++plasticStats_.eigendecompCount;
+                ++plasticStats_.yieldedCount;
+                anyYield = true;
+                break;
+            case PlasticFlowResult::Degenerate:
+                ++plasticStats_.degenerateSkippedCount;
+                break;
+        }
+    }
+    if (anyYield) rebuildPlasticEdgeRest();
+}
+
+double XPBDTetSoftBody::maxPlasticDetError() const {
+    if (!plasticityEnabled_) return 0.0;
+    double m = 0.0;
+    for (size_t t = 0; t < mesh_.tets.size(); ++t) {
+        const double d0 = det3(bindInv_[t]);
+        const double d1 = det3(plasticInv_[t]);
+        if (d1 == 0.0 || !std::isfinite(d1)) return std::numeric_limits<double>::infinity();
+        // M = F_p^-1 Dm^-1  =>  det F_p = det(Dm^-1) / det(M)
+        m = std::max(m, std::abs(d0 / d1 - 1.0));
+    }
+    return m;
+}
+
+double XPBDTetSoftBody::plasticRestVolumeRatio() const {
+    if (!plasticityEnabled_) return 1.0;
+    double vp = 0.0, v0 = 0.0;
+    for (size_t t = 0; t < mesh_.tets.size(); ++t) {
+        Mat3 mInv;
+        const double rest = std::abs(mesh_.tets[t].restVol);
+        v0 += rest;
+        if (!invert3(plasticInv_[t], mInv)) {
+            vp += rest;
+            continue;
+        }
+        vp += std::abs(det3(mInv)) / 6.0;
+    }
+    return v0 > 1e-300 ? vp / v0 : 1.0;
+}
+
+double XPBDTetSoftBody::maxAccumulatedPlasticStrain() const {
+    double m = 0.0;
+    for (double h : plasticHistory_) m = std::max(m, h);
+    return m;
+}
+
+double XPBDTetSoftBody::maxEdgeRestChange() const {
+    if (!plasticityEnabled_) return 0.0;
+    double m = 0.0;
+    for (size_t ei = 0; ei < mesh_.edges.size(); ++ei) {
+        const double r = mesh_.edges[ei].restLen;
+        if (r > 1e-300) m = std::max(m, std::abs(plasticEdgeRest_[ei] / r - 1.0));
+    }
+    return m;
 }
 
 double XPBDTetSoftBody::minTetDetF() const {

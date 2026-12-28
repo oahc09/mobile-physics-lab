@@ -63,6 +63,7 @@ add_library(mphys STATIC
     src/broadphase.cpp
     src/scheduling.cpp
     src/softbody.cpp
+    src/softbody_plasticity.cpp
     src/cosserat.cpp
     src/fluid.cpp
     src/mpm.cpp
