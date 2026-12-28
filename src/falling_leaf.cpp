@@ -1018,7 +1018,19 @@ double FallingLeaves::relativeEnergy(int i, float airDensity) const {
 std::uint64_t FallingLeaves::stateHash() const {
     std::uint64_t h = 0xcbf29ce484222325ull;
     if (!valid_) return h;
-    for (int k = 0; k < kStateLanes; ++k) {
+    hashU32(h, static_cast<std::uint32_t>(count_));
+    hashU32(h, sleeping_ ? 1u : 0u);
+    hashF64(h, time_);
+    hashF64(h, lastGravity_.x); hashF64(h, lastGravity_.y); hashF64(h, lastGravity_.z);
+    hashF32(h, lastAir_);
+    for (const Gust& g : gusts_) {
+        for (const Vec3* v : {&g.g.center, &g.g.axis, &g.g.drag}) {
+            hashF64(h, v->x); hashF64(h, v->y); hashF64(h, v->z);
+        }
+        hashF32(h, g.g.radius); hashF32(h, g.g.repel); hashF32(h, g.g.swirl);
+        hashF32(h, g.g.spin); hashF32(h, g.g.duration); hashF32(h, g.remaining);
+    }
+    for (int k = 0; k < kAllLanes; ++k) {
         const float* a = lane(k);
         for (int i = 0; i < count_; ++i) {
             std::uint32_t bits;
@@ -1042,5 +1054,121 @@ bool FallingLeaves::allFinite() const {
 }
 
 std::size_t FallingLeaves::memoryBytes() const { return state_.bytes() + next_.bytes() + arena_.capacity(); }
+
+
+// ---------------------------------------------------------------------------
+// Bit-exact snapshots (design follows symplect3d PR #52, src/leaf.rs)
+// ---------------------------------------------------------------------------
+namespace {
+
+// Payload: u32 count, u8 sleeping, f64 time, f64 lastGravity[3], f32 lastAir,
+// kMaxGestures * (f64 center[3], axis[3], drag[3], f32 radius, repel, swirl, spin, duration, remaining),
+// then kAllLanes * count floats, lane-major.
+constexpr std::size_t kLeafFixedBytes = 4 + 1 + 8 + 3 * 8 + 4;
+constexpr std::size_t kLeafGustBytes = 9 * 8 + 6 * 4;
+
+void writeVec3(SnapshotWriter& w, const Vec3& v) { w.f64(v.x); w.f64(v.y); w.f64(v.z); }
+bool readVec3(SnapshotReader& r, Vec3& v) { return r.f64(v.x) && r.f64(v.y) && r.f64(v.z); }
+
+} // namespace
+
+void FallingLeaves::exportSnapshot(std::vector<std::uint8_t>& out) const {
+    const std::size_t n = valid_ ? static_cast<std::size_t>(count_) : 0;
+    SnapshotWriter w(out);
+    w.begin(SnapshotSchema::FallingLeaves,
+            kLeafFixedBytes + kLeafGustBytes * kMaxGestures + sizeof(float) * kAllLanes * n);
+    w.u32(static_cast<std::uint32_t>(n));
+    w.u8(sleeping_ ? 1 : 0);
+    w.f64(time_);
+    writeVec3(w, lastGravity_);
+    w.f32(lastAir_);
+    for (const Gust& g : gusts_) {
+        writeVec3(w, g.g.center); writeVec3(w, g.g.axis); writeVec3(w, g.g.drag);
+        w.f32(g.g.radius); w.f32(g.g.repel); w.f32(g.g.swirl); w.f32(g.g.spin); w.f32(g.g.duration);
+        w.f32(g.remaining);
+    }
+    for (int k = 0; k < kAllLanes; ++k) {
+        const float* a = lane(k);
+        for (std::size_t i = 0; i < n; ++i) w.f32(a[i]);
+    }
+    w.finish();
+}
+
+SnapshotError FallingLeaves::restoreSnapshot(const std::uint8_t* data, std::size_t size) {
+    SnapshotReader r(nullptr, 0);
+    const SnapshotError opened = openSnapshot(data, size, SnapshotSchema::FallingLeaves, r);
+    if (opened != SnapshotError::Ok) return opened;
+    if (!valid_) return SnapshotError::DimensionMismatch;
+
+    std::uint32_t count = 0;
+    std::uint8_t sleeping = 0;
+    double time = 0.0;
+    Vec3 lastGravity;
+    float lastAir = 0.0f;
+    Gust gusts[kMaxGestures];
+    if (!r.u32(count) || !r.u8(sleeping) || !r.f64(time) || !readVec3(r, lastGravity) || !r.f32(lastAir)) {
+        return SnapshotError::MalformedPayload;
+    }
+    for (Gust& g : gusts) {
+        if (!readVec3(r, g.g.center) || !readVec3(r, g.g.axis) || !readVec3(r, g.g.drag) ||
+            !r.f32(g.g.radius) || !r.f32(g.g.repel) || !r.f32(g.g.swirl) || !r.f32(g.g.spin) ||
+            !r.f32(g.g.duration) || !r.f32(g.remaining)) {
+            return SnapshotError::MalformedPayload;
+        }
+    }
+    if (count > static_cast<std::uint32_t>(capacity_)) return SnapshotError::DimensionMismatch;
+    const std::size_t n = count;
+    if (r.remaining() != sizeof(float) * kAllLanes * n) {
+        return r.remaining() < sizeof(float) * kAllLanes * n ? SnapshotError::MalformedPayload
+                                                             : SnapshotError::TrailingBytes;
+    }
+    if (sleeping > 1) return SnapshotError::InvalidBoundary;
+    if (!std::isfinite(time) || time < 0.0) return SnapshotError::InvalidBoundary;
+    if (!finiteD(lastGravity) || !std::isfinite(lastAir) || lastAir < 0.0f) return SnapshotError::NonFinite;
+    for (const Gust& g : gusts) {
+        const LeafGesture& q = g.g;
+        if (!finiteD(q.center) || !finiteD(q.axis) || !finiteD(q.drag) || !std::isfinite(q.radius) ||
+            !std::isfinite(q.repel) || !std::isfinite(q.swirl) || !std::isfinite(q.spin) ||
+            !std::isfinite(q.duration) || !std::isfinite(g.remaining)) {
+            return SnapshotError::NonFinite;
+        }
+        if (g.remaining < 0.0f) return SnapshotError::InvalidBoundary;
+        // An active gust divides by its duration.
+        if (g.remaining > 0.0f && !(q.duration > 0.0f && q.radius > 0.0f)) return SnapshotError::InvalidBoundary;
+    }
+
+    // Validate every lane before writing anything.
+    const std::uint8_t* lanes = data + (size - r.remaining());
+    auto at = [&](int k, std::size_t i) {
+        float v;
+        std::uint32_t bits = 0;
+        const std::uint8_t* p = lanes + sizeof(float) * (static_cast<std::size_t>(k) * n + i);
+        for (int b = 0; b < 4; ++b) bits |= static_cast<std::uint32_t>(p[b]) << (8 * b);
+        std::memcpy(&v, &bits, 4);
+        return v;
+    };
+    for (std::size_t i = 0; i < n; ++i) {
+        for (int k = 0; k < kAllLanes; ++k) {
+            if (!std::isfinite(at(k, i))) return SnapshotError::NonFinite;
+        }
+        if (!quaternionBitsValid(at(QX, i), at(QY, i), at(QZ, i), at(QW, i))) return SnapshotError::InvalidQuaternion;
+        const float sz = at(SZ, i);
+        if (!(sz >= 0.01f && sz <= 100.0f)) return SnapshotError::OutOfRange;
+        if (at(REST, i) < 0.0f) return SnapshotError::InvalidBoundary;
+    }
+
+    // Commit: every check passed.
+    for (int k = 0; k < kAllLanes; ++k) {
+        float* dst = lane(k);
+        for (std::size_t i = 0; i < n; ++i) dst[i] = at(k, i);
+    }
+    count_ = static_cast<int>(n);
+    sleeping_ = sleeping != 0;
+    time_ = time;
+    lastGravity_ = lastGravity;
+    lastAir_ = lastAir;
+    for (int k = 0; k < kMaxGestures; ++k) gusts_[k] = gusts[k];
+    return SnapshotError::Ok;
+}
 
 } // namespace mphys

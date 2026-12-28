@@ -28,6 +28,7 @@
 #include "mphys/cloth_untangle.hpp"
 #include "mphys/fiber_drag.hpp"
 #include "mphys/simd_neon.hpp"
+#include "mphys/snapshot.hpp"
 
 #include <cstdint>
 #include <vector>
@@ -185,7 +186,13 @@ public:
     const BandedClothConfig& config() const { return cfg_; }
     double maxStretch() const;      // largest relative extension of a structural edge
     double maxDropStretch() const;  // largest relative extension of a column
+    // Raw bits of positions, previous positions, velocities, inverse masses and time.
     uint64_t stateHash() const;
+    // Bit-exact snapshot (symplect3d PR #52 design); reuses the buffer capacity.
+    void exportSnapshot(std::vector<uint8_t>& out) const;
+    // Validates everything first; on failure the cloth is left bit-identical. The grid size
+    // must match. Wind field and drag settings are configuration and stay as they are.
+    SnapshotError restoreSnapshot(const uint8_t* data, size_t size);
 
     // ---- P6 GIA self-intersection untangling (opt-in, off by default) ----
     void enableSelfIntersectionUntangle(const ClothUntangleParams& params = ClothUntangleParams{});
@@ -271,7 +278,12 @@ public:
     float spacing() const { return spacing_; }
     const BandedStrandConfig& config() const { return cfg_; }
     double maxStretch() const;
+    // Raw bits of positions, previous positions, velocities, inverse masses, cached air and time.
     uint64_t stateHash() const;
+    void exportSnapshot(std::vector<uint8_t>& out) const;
+    // Validates everything first; on failure the strands are left bit-identical. Strand count
+    // and node count must match.
+    SnapshotError restoreSnapshot(const uint8_t* data, size_t size);
 
 private:
     struct Bundle {

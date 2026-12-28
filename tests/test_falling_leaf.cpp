@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -601,9 +602,21 @@ void testDeterminism(TestSuite& t) {
     Z.setBounds(gb);
     run(Z, 120);
     const int asleep = Z.sleepingCount();
-    const auto hz = Z.stateHash();
+    // stateHash() also covers the simulation clock, which keeps advancing while leaves sleep,
+    // so "stay put" compares the raw leaf state bits instead.
+    const LeafSoAView vz = Z.view();
+    std::vector<float> before;
+    for (const float* a : {vz.px, vz.py, vz.pz, vz.vx, vz.vy, vz.vz, vz.wx, vz.wy, vz.wz, vz.qx, vz.qy, vz.qz, vz.qw}) {
+        before.insert(before.end(), a, a + vz.count);
+    }
     run(Z, 10);
-    t.check("settled leaves sleep and stay put", asleep == 8 && Z.stateHash() == hz, std::to_string(asleep));
+    const LeafSoAView za = Z.view();
+    std::vector<float> after;
+    for (const float* a : {za.px, za.py, za.pz, za.vx, za.vy, za.vz, za.wx, za.wy, za.wz, za.qx, za.qy, za.qz, za.qw}) {
+        after.insert(after.end(), a, a + za.count);
+    }
+    const bool stay = before.size() == after.size() && std::memcmp(before.data(), after.data(), before.size() * sizeof(float)) == 0;
+    t.check("settled leaves sleep and stay put", asleep == 8 && stay, std::to_string(asleep));
     LeafGesture g;
     g.center = {0, 0, 0};
     g.radius = 0.05f;

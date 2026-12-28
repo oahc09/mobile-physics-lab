@@ -103,14 +103,6 @@ inline float finitePos(float v, float fallback) { return (std::isfinite(v) && v 
 inline float finiteNonNeg(float v, float fallback) { return (std::isfinite(v) && v >= 0.0f) ? v : fallback; }
 inline float finiteOr(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
 
-inline void hashFloat(uint64_t& h, float f) {
-    uint32_t bits;
-    std::memcpy(&bits, &f, sizeof(bits));
-    for (int i = 0; i < 4; ++i) {
-        h ^= (bits >> (8 * i)) & 0xffu;
-        h *= 0x100000001b3ull;
-    }
-}
 
 inline double dist3(float ax, float ay, float az, float bx, float by, float bz) {
     const double dx = double(ax) - bx, dy = double(ay) - by, dz = double(az) - bz;
@@ -818,14 +810,6 @@ double BandedClothSim::maxDropStretch() const {
     return m;
 }
 
-uint64_t BandedClothSim::stateHash() const {
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (int i = 0; i < p_.count; ++i) {
-        hashFloat(h, p_.px[i]); hashFloat(h, p_.py[i]); hashFloat(h, p_.pz[i]);
-        hashFloat(h, p_.vx[i]); hashFloat(h, p_.vy[i]); hashFloat(h, p_.vz[i]);
-    }
-    return h;
-}
 
 // ---------------------------------------------------------------------------
 // BandedStrandSim
@@ -1078,20 +1062,6 @@ double BandedStrandSim::maxStretch() const {
     return m;
 }
 
-uint64_t BandedStrandSim::stateHash() const {
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (int s = 0; s < cfg_.count; ++s) {
-        const auto& b = bundles_[s / 4];
-        const int l = s % 4;
-        for (int n = 0; n < cfg_.nodes; ++n) {
-            const auto& p = b.chain.now[n];
-            const auto& v = b.vel[n];
-            hashFloat(h, p.x.v[l]); hashFloat(h, p.y.v[l]); hashFloat(h, p.z.v[l]);
-            hashFloat(h, v.x.v[l]); hashFloat(h, v.y.v[l]); hashFloat(h, v.z.v[l]);
-        }
-    }
-    return h;
-}
 
 // ---------------------------------------------------------------------------
 // Cloth3DSim opt-in
@@ -1124,6 +1094,207 @@ void Cloth3DSim::prepareBanded(float h) {
 
 void Cloth3DSim::solveBanded(int iteration) {
     if (iteration < bandedParams_.passes) banded_.solve(p_, bandedPool_);
+}
+
+
+// ---------------------------------------------------------------------------
+// Bit-exact snapshots (design follows symplect3d PR #52, src/leaf.rs and src/film.rs)
+// ---------------------------------------------------------------------------
+namespace {
+
+// Cloth payload: i32 rows, i32 cols, f32 time, then px py pz prevX prevY prevZ vx vy vz invM
+// (count floats each).
+constexpr size_t kClothFixedBytes = 4 + 4 + 4;
+constexpr int kClothArrays = 10;
+
+
+} // namespace
+
+void BandedClothSim::exportSnapshot(std::vector<uint8_t>& out) const {
+    const size_t n = static_cast<size_t>(p_.count);
+    SnapshotWriter w(out);
+    w.begin(SnapshotSchema::BandedCloth, kClothFixedBytes + sizeof(float) * kClothArrays * n);
+    w.i32(cfg_.rows);
+    w.i32(cfg_.cols);
+    w.f32(time_);
+    const std::vector<float>* arrays[kClothArrays] = {&p_.px, &p_.py, &p_.pz, &p_.prevX, &p_.prevY,
+                                                     &p_.prevZ, &p_.vx, &p_.vy, &p_.vz, &p_.invM};
+    for (const auto* a : arrays)
+        for (size_t i = 0; i < n; ++i) w.f32((*a)[i]);
+    w.finish();
+}
+
+SnapshotError BandedClothSim::restoreSnapshot(const uint8_t* data, size_t size) {
+    SnapshotReader r(nullptr, 0);
+    const SnapshotError opened = openSnapshot(data, size, SnapshotSchema::BandedCloth, r);
+    if (opened != SnapshotError::Ok) return opened;
+    int32_t rows = 0, cols = 0;
+    float time = 0.0f;
+    if (!r.i32(rows) || !r.i32(cols) || !r.f32(time)) return SnapshotError::MalformedPayload;
+    if (rows != cfg_.rows || cols != cfg_.cols) return SnapshotError::DimensionMismatch;
+    const size_t n = static_cast<size_t>(p_.count);
+    const size_t need = sizeof(float) * kClothArrays * n;
+    if (r.remaining() != need) return r.remaining() < need ? SnapshotError::MalformedPayload : SnapshotError::TrailingBytes;
+    if (!std::isfinite(time)) return SnapshotError::NonFinite;
+    if (time < 0.0f) return SnapshotError::InvalidBoundary;
+
+    const uint8_t* body = data + (size - r.remaining());
+    auto at = [&](int a, size_t i) {
+        uint32_t bits = 0;
+        const uint8_t* p = body + sizeof(float) * (static_cast<size_t>(a) * n + i);
+        for (int b = 0; b < 4; ++b) bits |= static_cast<uint32_t>(p[b]) << (8 * b);
+        float v;
+        std::memcpy(&v, &bits, 4);
+        return v;
+    };
+    for (int a = 0; a < kClothArrays; ++a) {
+        for (size_t i = 0; i < n; ++i) {
+            const float v = at(a, i);
+            if (!std::isfinite(v)) return SnapshotError::NonFinite;
+            if (a == kClothArrays - 1 && v < 0.0f) return SnapshotError::NegativeMass;
+        }
+    }
+    std::vector<float>* arrays[kClothArrays] = {&p_.px, &p_.py, &p_.pz, &p_.prevX, &p_.prevY,
+                                               &p_.prevZ, &p_.vx, &p_.vy, &p_.vz, &p_.invM};
+    for (int a = 0; a < kClothArrays; ++a)
+        for (size_t i = 0; i < n; ++i) (*arrays[a])[i] = at(a, i);
+    time_ = time;
+    return SnapshotError::Ok;
+}
+
+uint64_t BandedClothSim::stateHash() const {
+    uint64_t h = 0xcbf29ce484222325ull;
+    hashU32(h, static_cast<uint32_t>(p_.count));
+    hashF32(h, time_);
+    const std::vector<float>* arrays[kClothArrays] = {&p_.px, &p_.py, &p_.pz, &p_.prevX, &p_.prevY,
+                                                     &p_.prevZ, &p_.vx, &p_.vy, &p_.vz, &p_.invM};
+    for (const auto* a : arrays)
+        for (int i = 0; i < p_.count; ++i) hashF32(h, (*a)[i]);
+    return h;
+}
+
+namespace {
+
+// Strand payload: i32 count, i32 nodes, i32 bundles, u8 dragOn, u8 hasAir, f32 time,
+// then per bundle and per node: now.xyz, old.xyz, vel.xyz (4 lanes each), invMass (4 lanes),
+// and when hasAir: air.xyz (4 lanes).
+constexpr size_t kStrandFixedBytes = 4 + 4 + 4 + 1 + 1 + 4;
+
+} // namespace
+
+void BandedStrandSim::exportSnapshot(std::vector<uint8_t>& out) const {
+    const size_t nb = bundles_.size();
+    const size_t nodes = static_cast<size_t>(std::max(cfg_.nodes, 0));
+    bool hasAir = nb > 0;
+    for (const Bundle& b : bundles_) hasAir = hasAir && b.air.size() == nodes;
+    const size_t perNode = sizeof(float) * 4 * (10 + (hasAir ? 3 : 0));
+    SnapshotWriter w(out);
+    w.begin(SnapshotSchema::BandedStrand, kStrandFixedBytes + perNode * nodes * nb);
+    w.i32(cfg_.count);
+    w.i32(cfg_.nodes);
+    w.i32(static_cast<int32_t>(nb));
+    w.u8(dragOn_ ? 1 : 0);
+    w.u8(hasAir ? 1 : 0);
+    w.f32(time_);
+    for (const Bundle& b : bundles_) {
+        for (size_t n = 0; n < nodes; ++n) {
+            const Lane4x3* v3s[3] = {&b.chain.now[n], &b.chain.old[n], &b.vel[n]};
+            for (const Lane4x3* v : v3s)
+                for (const Lane4* c : {&v->x, &v->y, &v->z})
+                    for (int l = 0; l < 4; ++l) w.f32(c->v[l]);
+            for (int l = 0; l < 4; ++l) w.f32(b.chain.invMass[n].v[l]);
+            if (hasAir)
+                for (const Lane4* c : {&b.air[n].x, &b.air[n].y, &b.air[n].z})
+                    for (int l = 0; l < 4; ++l) w.f32(c->v[l]);
+        }
+    }
+    w.finish();
+}
+
+SnapshotError BandedStrandSim::restoreSnapshot(const uint8_t* data, size_t size) {
+    SnapshotReader r(nullptr, 0);
+    const SnapshotError opened = openSnapshot(data, size, SnapshotSchema::BandedStrand, r);
+    if (opened != SnapshotError::Ok) return opened;
+    int32_t count = 0, nodes = 0, nb = 0;
+    uint8_t dragOn = 0, hasAir = 0;
+    float time = 0.0f;
+    if (!r.i32(count) || !r.i32(nodes) || !r.i32(nb) || !r.u8(dragOn) || !r.u8(hasAir) || !r.f32(time)) {
+        return SnapshotError::MalformedPayload;
+    }
+    if (count != cfg_.count || nodes != cfg_.nodes || nb < 0 || static_cast<size_t>(nb) != bundles_.size()) {
+        return SnapshotError::DimensionMismatch;
+    }
+    if (dragOn > 1 || hasAir > 1) return SnapshotError::MalformedPayload;
+    const size_t N = static_cast<size_t>(std::max(nodes, 0));
+    bool localAir = !bundles_.empty();
+    for (const Bundle& b : bundles_) localAir = localAir && b.air.size() == N;
+    // The cached air buffer is allocated when fiber drag is enabled; restoring must not allocate,
+    // so the snapshot has to carry air exactly when this solver has the buffer.
+    if ((hasAir != 0) != localAir) return SnapshotError::DimensionMismatch;
+    const size_t lanesPerNode = 4 * (10 + (hasAir ? 3 : 0));
+    const size_t need = sizeof(float) * lanesPerNode * N * static_cast<size_t>(nb);
+    if (r.remaining() != need) return r.remaining() < need ? SnapshotError::MalformedPayload : SnapshotError::TrailingBytes;
+    if (!std::isfinite(time)) return SnapshotError::NonFinite;
+    if (time < 0.0f) return SnapshotError::InvalidBoundary;
+
+    const uint8_t* body = data + (size - r.remaining());
+    auto at = [&](size_t k) {
+        uint32_t bits = 0;
+        const uint8_t* p = body + sizeof(float) * k;
+        for (int b = 0; b < 4; ++b) bits |= static_cast<uint32_t>(p[b]) << (8 * b);
+        float v;
+        std::memcpy(&v, &bits, 4);
+        return v;
+    };
+    const size_t perBundle = lanesPerNode * N;
+    for (size_t bi = 0; bi < static_cast<size_t>(nb); ++bi) {
+        for (size_t n = 0; n < N; ++n) {
+            const size_t base = bi * perBundle + n * lanesPerNode;
+            for (size_t k = 0; k < lanesPerNode; ++k) {
+                if (!std::isfinite(at(base + k))) return SnapshotError::NonFinite;
+            }
+            for (int l = 0; l < 4; ++l) {
+                if (at(base + 36 + static_cast<size_t>(l)) < 0.0f) return SnapshotError::NegativeMass;
+            }
+        }
+    }
+    for (size_t bi = 0; bi < static_cast<size_t>(nb); ++bi) {
+        Bundle& b = bundles_[bi];
+        for (size_t n = 0; n < N; ++n) {
+            size_t k = bi * perBundle + n * lanesPerNode;
+            Lane4x3* v3s[3] = {&b.chain.now[n], &b.chain.old[n], &b.vel[n]};
+            for (Lane4x3* v : v3s)
+                for (Lane4* c : {&v->x, &v->y, &v->z})
+                    for (int l = 0; l < 4; ++l) c->v[l] = at(k++);
+            for (int l = 0; l < 4; ++l) b.chain.invMass[n].v[l] = at(k++);
+            if (hasAir)
+                for (Lane4* c : {&b.air[n].x, &b.air[n].y, &b.air[n].z})
+                    for (int l = 0; l < 4; ++l) c->v[l] = at(k++);
+        }
+    }
+    dragOn_ = dragOn != 0;
+    time_ = time;
+    return SnapshotError::Ok;
+}
+
+uint64_t BandedStrandSim::stateHash() const {
+    uint64_t h = 0xcbf29ce484222325ull;
+    hashU32(h, static_cast<uint32_t>(cfg_.count));
+    hashU32(h, static_cast<uint32_t>(cfg_.nodes));
+    hashU32(h, dragOn_ ? 1u : 0u);
+    hashF32(h, time_);
+    for (const Bundle& b : bundles_) {
+        const size_t nodes = b.chain.now.size();
+        for (size_t n = 0; n < nodes; ++n) {
+            const Lane4x3* v3s[3] = {&b.chain.now[n], &b.chain.old[n], &b.vel[n]};
+            for (const Lane4x3* v : v3s)
+                for (const Lane4* c : {&v->x, &v->y, &v->z})
+                    for (int l = 0; l < 4; ++l) hashF32(h, c->v[l]);
+            for (int l = 0; l < 4; ++l) hashF32(h, b.chain.invMass[n].v[l]);
+            // b.air is resampled from the wind at the start of every step, so it is not state.
+        }
+    }
+    return h;
 }
 
 } // namespace mphys

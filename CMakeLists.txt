@@ -71,6 +71,7 @@ add_library(mphys STATIC
     src/fluid.cpp
     src/mpm.cpp
     src/shallow_water.cpp
+    src/snapshot.cpp
     src/isosurface.cpp
     src/flip3d.cpp
     src/droplet_sph.cpp

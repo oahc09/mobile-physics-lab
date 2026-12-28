@@ -1,6 +1,8 @@
 #pragma once
 
 #include "mphys/math.hpp"
+#include "mphys/snapshot.hpp"
+#include <cstdint>
 #include <vector>
 
 namespace mphys {
@@ -43,12 +45,25 @@ public:
     double maxHeightDeviation() const;
     bool hasNaN() const;
 
+    const std::vector<double>& momentumX() const { return hu_; }
+    const std::vector<double>& momentumY() const { return hv_; }
+    double time() const { return time_; }
+    std::uint64_t stepCount() const { return steps_; }
+    // Raw bits of h, hu, hv, the swapped-out previous buffers, time and step count.
+    std::uint64_t stateHash() const;
+    // Bit-exact snapshot (symplect3d PR #52 design); reuses the buffer capacity.
+    void exportSnapshot(std::vector<std::uint8_t>& out) const;
+    // Validates everything first; on failure the grid is left bit-identical. nx and ny must match.
+    SnapshotError restoreSnapshot(const std::uint8_t* data, std::size_t size);
+
 private:
     int idx(int x, int y) const { return y * cfg_.nx + x; }
 
     ShallowWaterConfig cfg_;
     std::vector<double> h_, hu_, hv_;
     std::vector<double> hNext_, huNext_, hvNext_;
+    double time_ = 0.0;
+    std::uint64_t steps_ = 0;
 };
 
 // ============================================================================

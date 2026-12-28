@@ -39,9 +39,11 @@
 #include "mphys/frame_arena.hpp"
 #include "mphys/math3d.hpp"
 #include "mphys/simd_neon.hpp"
+#include "mphys/snapshot.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace mphys {
 
@@ -222,7 +224,18 @@ public:
     // Kinetic energy per unit mass relative to the local air, including added mass.
     double relativeEnergy(int i, float airDensity = 1.2f) const;
 
+    // FNV-1a 64 over the raw bits of every dynamic field: leaf SoA lanes (including the sleep
+    // bookkeeping lanes), count, time, sleep flag, last step environment and active gusts.
     std::uint64_t stateHash() const;
+
+    // Bit-exact snapshot of the dynamic state (symplect3d PR #52 design). The buffer keeps its
+    // capacity, so a preallocated buffer is reused without allocating.
+    void exportSnapshot(std::vector<std::uint8_t>& out) const;
+    // Validates the whole snapshot before touching any live state; on failure the solver is
+    // left bit-identical. Orientations are checked to have length in [0.9999, 1.0001] and are
+    // stored without re-normalizing. The leaf count may differ but must fit the capacity.
+    // Configuration (spec, wind, bounds, samplers) is not part of the snapshot.
+    SnapshotError restoreSnapshot(const std::uint8_t* data, std::size_t size);
     bool allFinite() const;
     std::size_t memoryBytes() const;
     bool aligned16() const { return state_.aligned16() && next_.aligned16(); }

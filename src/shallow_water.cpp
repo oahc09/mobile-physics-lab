@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace mphys {
 
@@ -156,6 +157,8 @@ void ShallowWater2D::step(double dt) {
     h_.swap(hNext_);
     hu_.swap(huNext_);
     hv_.swap(hvNext_);
+    time_ += dt;
+    ++steps_;
 }
 
 Vec2 ShallowWater2D::cellVelocity(int x, int y) const {
@@ -193,6 +196,85 @@ double ShallowWater2D::maxHeightDeviation() const {
 bool ShallowWater2D::hasNaN() const {
     for (double hv : h_) if (!std::isfinite(hv)) return true;
     return false;
+}
+
+
+// ---------------------------------------------------------------------------
+// Bit-exact snapshots (design follows symplect3d PR #52, src/film.rs: the whole solver
+// buffers are stored and validated, including the boundary cells, before anything is copied)
+// ---------------------------------------------------------------------------
+namespace {
+// Payload: i32 nx, i32 ny, f64 time, u64 steps, then h, hu, hv, hNext, huNext, hvNext.
+constexpr size_t kWaterFixedBytes = 4 + 4 + 8 + 8;
+constexpr int kWaterArrays = 6;
+} // namespace
+
+std::uint64_t ShallowWater2D::stateHash() const {
+    std::uint64_t h = kFnv1a64Offset;
+    hashU32(h, static_cast<std::uint32_t>(cfg_.nx));
+    hashU32(h, static_cast<std::uint32_t>(cfg_.ny));
+    hashF64(h, time_);
+    hashU64(h, steps_);
+    const std::vector<double>* arrays[kWaterArrays] = {&h_, &hu_, &hv_, &hNext_, &huNext_, &hvNext_};
+    for (const auto* a : arrays)
+        for (double v : *a) hashF64(h, v);
+    return h;
+}
+
+void ShallowWater2D::exportSnapshot(std::vector<std::uint8_t>& out) const {
+    const std::vector<double>* arrays[kWaterArrays] = {&h_, &hu_, &hv_, &hNext_, &huNext_, &hvNext_};
+    size_t cells = 0;
+    for (const auto* a : arrays) cells += a->size();
+    SnapshotWriter w(out);
+    w.begin(SnapshotSchema::ShallowWater, kWaterFixedBytes + sizeof(double) * cells);
+    w.i32(cfg_.nx);
+    w.i32(cfg_.ny);
+    w.f64(time_);
+    w.u64(steps_);
+    for (const auto* a : arrays)
+        for (double v : *a) w.f64(v);
+    w.finish();
+}
+
+SnapshotError ShallowWater2D::restoreSnapshot(const std::uint8_t* data, std::size_t size) {
+    SnapshotReader r(nullptr, 0);
+    const SnapshotError opened = openSnapshot(data, size, SnapshotSchema::ShallowWater, r);
+    if (opened != SnapshotError::Ok) return opened;
+    std::int32_t nx = 0, ny = 0;
+    double time = 0.0;
+    std::uint64_t steps = 0;
+    if (!r.i32(nx) || !r.i32(ny) || !r.f64(time) || !r.u64(steps)) return SnapshotError::MalformedPayload;
+    if (nx != cfg_.nx || ny != cfg_.ny) return SnapshotError::DimensionMismatch;
+    const size_t n = h_.size();
+    const size_t need = sizeof(double) * kWaterArrays * n;
+    if (r.remaining() != need) return r.remaining() < need ? SnapshotError::MalformedPayload : SnapshotError::TrailingBytes;
+    if (!std::isfinite(time)) return SnapshotError::NonFinite;
+    if (time < 0.0) return SnapshotError::InvalidBoundary;
+
+    const std::uint8_t* body = data + (size - r.remaining());
+    auto at = [&](int a, size_t i) {
+        std::uint64_t bits = 0;
+        const std::uint8_t* p = body + sizeof(double) * (static_cast<size_t>(a) * n + i);
+        for (int b = 0; b < 8; ++b) bits |= static_cast<std::uint64_t>(p[b]) << (8 * b);
+        double v;
+        std::memcpy(&v, &bits, 8);
+        return v;
+    };
+    for (int a = 0; a < kWaterArrays; ++a) {
+        for (size_t i = 0; i < n; ++i) {
+            const double v = at(a, i);
+            if (!std::isfinite(v)) return SnapshotError::NonFinite;
+            // Depth arrays (h and the previous h) hold the boundary cells too; the solver
+            // keeps every depth at or above its dry floor.
+            if ((a == 0 || a == 3) && v < 0.0) return SnapshotError::InvalidBoundary;
+        }
+    }
+    std::vector<double>* arrays[kWaterArrays] = {&h_, &hu_, &hv_, &hNext_, &huNext_, &hvNext_};
+    for (int a = 0; a < kWaterArrays; ++a)
+        for (size_t i = 0; i < n; ++i) (*arrays[a])[i] = at(a, i);
+    time_ = time;
+    steps_ = steps;
+    return SnapshotError::Ok;
 }
 
 // ============================================================================
