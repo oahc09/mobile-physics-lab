@@ -25,6 +25,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "mphys/cloth_untangle.hpp"
 #include "mphys/fiber_drag.hpp"
 #include "mphys/simd_neon.hpp"
 
@@ -186,6 +187,13 @@ public:
     double maxDropStretch() const;  // largest relative extension of a column
     uint64_t stateHash() const;
 
+    // ---- P6 GIA self-intersection untangling (opt-in, off by default) ----
+    void enableSelfIntersectionUntangle(const ClothUntangleParams& params = ClothUntangleParams{});
+    void disableSelfIntersectionUntangle() { untangleOn_ = false; }
+    bool selfIntersectionUntangleEnabled() const { return untangleOn_; }
+    const ClothUntangleStats& untangleStats() const { return untangler_.lastStats(); }
+    int countSelfPiercings();
+
 private:
     float invMassAt(int row, int col) const;
     BandedClothConfig cfg_;
@@ -196,6 +204,10 @@ private:
     float drag_ = 0.0f; // 0.5 * rho * Cd / areaDensity
     float time_ = 0.0f;
     std::vector<float> normalX_, normalY_, normalZ_, draft_;
+    bool untangleOn_ = false;
+    ClothUntangleParams untangleParams_;
+    ClothUntangler untangler_;
+    std::vector<int> untangleTris_;
 };
 
 // Round fiber or thread in SI units.

@@ -56,6 +56,7 @@ add_library(mphys STATIC
     src/collision3d.cpp
     src/rigid3d.cpp
     src/cloth3d.cpp
+    src/cloth_untangle.cpp
     src/cloth3d_ext.cpp
     src/cloth3d_p1.cpp
     src/banded_xpbd.cpp

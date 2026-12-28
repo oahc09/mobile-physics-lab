@@ -179,3 +179,4 @@ add_mphys_test(test_fiber_drag test_fiber_drag.cpp)
 
 # Physika P5: eigen-free fast screen + volume-preserving softbody plasticity
 add_mphys_test(test_softbody_plasticity test_softbody_plasticity.cpp)
+add_mphys_test(test_cloth_untangle test_cloth_untangle.cpp)

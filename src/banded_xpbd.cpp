@@ -681,6 +681,41 @@ void BandedClothSim::setWindField(const WindField3D& field, float dragCoefficien
     normalX_.assign(n, 0.0f); normalY_.assign(n, 0.0f); normalZ_.assign(n, 0.0f); draft_.assign(n, 0.0f);
 }
 
+
+namespace {
+void buildGridTriangles(int rows, int cols, std::vector<int>& tris) {
+    tris.clear();
+    for (int r = 0; r + 1 < rows; ++r) {
+        for (int c = 0; c + 1 < cols; ++c) {
+            const int a = r * cols + c, b = a + 1, d = a + cols, e = d + 1;
+            tris.push_back(a); tris.push_back(d); tris.push_back(b);
+            tris.push_back(b); tris.push_back(d); tris.push_back(e);
+        }
+    }
+}
+} // namespace
+
+void BandedClothSim::enableSelfIntersectionUntangle(const ClothUntangleParams& params) {
+    untangleParams_ = params;
+    if (!untangler_.built()) {
+        buildGridTriangles(cfg_.rows, cfg_.cols, untangleTris_);
+        untangler_.build(p_.count, untangleTris_.data(), static_cast<int>(untangleTris_.size()),
+                         p_.px.data(), p_.py.data(), p_.pz.data());
+    }
+    untangler_.setParams(untangleParams_);
+    untangleOn_ = true;
+}
+
+int BandedClothSim::countSelfPiercings() {
+    if (!untangler_.built()) {
+        buildGridTriangles(cfg_.rows, cfg_.cols, untangleTris_);
+        untangler_.build(p_.count, untangleTris_.data(), static_cast<int>(untangleTris_.size()),
+                         p_.px.data(), p_.py.data(), p_.pz.data());
+        untangler_.setParams(untangleParams_);
+    }
+    return untangler_.countPiercings(p_.px.data(), p_.py.data(), p_.pz.data());
+}
+
 void BandedClothSim::step(float dt) {
     if (!(dt > 0.0f) || !std::isfinite(dt)) return;
     const float h = dt / float(cfg_.substeps);
@@ -753,6 +788,10 @@ void BandedClothSim::step(float dt) {
         }
     }
     time_ += dt;
+    if (untangleOn_) {
+        untangler_.resolve(p_.px.data(), p_.py.data(), p_.pz.data(), p_.invM.data(),
+                           p_.prevX.data(), p_.prevY.data(), p_.prevZ.data());
+    }
 }
 
 double BandedClothSim::maxStretch() const {

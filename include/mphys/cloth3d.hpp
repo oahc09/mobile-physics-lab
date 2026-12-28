@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mphys/banded_xpbd.hpp"
+#include "mphys/cloth_untangle.hpp"
 #include "mphys/simd_neon.hpp"
 #include <algorithm>
 #include <functional>
@@ -234,6 +235,16 @@ public:
     void enableBandedSolver(const ClothBandedParams& params = ClothBandedParams{});
     void disableBandedSolver() { bandedOn_ = false; }
     bool bandedSolverEnabled() const { return bandedOn_; }
+
+    // ---- P6 GIA self-intersection untangling (opt-in, off by default) ----
+    // Runs once at the end of every step() as a post-process. Frames without an
+    // edge-triangle piercing only pay the detection broadphase.
+    void enableSelfIntersectionUntangle(const ClothUntangleParams& params = ClothUntangleParams{});
+    void disableSelfIntersectionUntangle() { untangleOn_ = false; }
+    bool selfIntersectionUntangleEnabled() const { return untangleOn_; }
+    const ClothUntangleStats& untangleStats() const { return untangler_.lastStats(); }
+    // Detection only (builds the workspace on first use); does not move vertices.
+    int countSelfPiercings();
     // Optional worker pool for the banded solver; results do not depend on it.
     void setBandedWorkerPool(WorkerPool* pool) { bandedPool_ = pool; }
 
@@ -309,6 +320,12 @@ private:
     ClothBandedParams bandedParams_;
     BandedGridSolver banded_;
     WorkerPool* bandedPool_ = nullptr;
+    void applyUntangle();
+    void buildUntangler();
+    bool untangleOn_ = false;
+    ClothUntangleParams untangleParams_;
+    ClothUntangler untangler_;
+    std::vector<int> untangleTris_;
 };
 
 } // namespace mphys

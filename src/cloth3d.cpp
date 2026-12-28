@@ -5,6 +5,19 @@
 #include <cmath>
 #include <cstdint>
 
+namespace {
+void buildGridTriangles(int rows, int cols, std::vector<int>& tris) {
+    tris.clear();
+    for (int r = 0; r + 1 < rows; ++r) {
+        for (int c = 0; c + 1 < cols; ++c) {
+            const int a = r * cols + c, b = a + 1, d = a + cols, e = d + 1;
+            tris.push_back(a); tris.push_back(d); tris.push_back(b);
+            tris.push_back(b); tris.push_back(d); tris.push_back(e);
+        }
+    }
+}
+} // namespace
+
 namespace mphys {
 
 Cloth3DSim::Cloth3DSim(const Cloth3DConfig& cfg, const Capsule3Df& capsule)
@@ -164,9 +177,36 @@ void Cloth3DSim::solveSelfCollision(float h) {
     }
 }
 
+void Cloth3DSim::buildUntangler() {
+    buildGridTriangles(cfg_.rows, cfg_.cols, untangleTris_);
+    untangler_.build(p_.count, untangleTris_.data(), static_cast<int>(untangleTris_.size()),
+                     p_.px.data(), p_.py.data(), p_.pz.data());
+    untangler_.setParams(untangleParams_);
+}
+
+void Cloth3DSim::enableSelfIntersectionUntangle(const ClothUntangleParams& params) {
+    untangleParams_ = params;
+    if (!untangler_.built()) buildUntangler();
+    untangler_.setParams(untangleParams_);
+    untangleOn_ = true;
+}
+
+int Cloth3DSim::countSelfPiercings() {
+    if (!untangler_.built()) buildUntangler();
+    return untangler_.countPiercings(p_.px.data(), p_.py.data(), p_.pz.data());
+}
+
+void Cloth3DSim::applyUntangle() {
+    if (!untangleOn_) return;
+    if (!untangler_.built()) buildUntangler();
+    untangler_.resolve(p_.px.data(), p_.py.data(), p_.pz.data(), p_.invM.data(),
+                       p_.prevX.data(), p_.prevY.data(), p_.prevZ.data());
+}
+
 void Cloth3DSim::step(float dt) {
     if (extended_) {
         stepExtended(dt);
+        applyUntangle();
         return;
     }
     const float h = dt / static_cast<float>(cfg_.substeps);
@@ -231,6 +271,7 @@ void Cloth3DSim::step(float dt) {
 
         updateVelocities(p_, h, cfg_.useNeon);
     }
+    applyUntangle();
 }
 
 double Cloth3DSim::maxEdgeStretch() const {
