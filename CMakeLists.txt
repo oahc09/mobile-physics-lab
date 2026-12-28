@@ -129,6 +129,13 @@ if(NOT MSVC)
     target_compile_options(physics_mobile_bench PRIVATE -O2 -Wall -Wextra)
 endif()
 
+# S7: Fixed-scene simulation kernel benchmark & determinism gate (zero deps; PC and Android NDK)
+add_executable(kernel_bench tools/kernel_bench.cpp)
+target_link_libraries(kernel_bench PRIVATE mphys)
+if(NOT MSVC)
+    target_compile_options(kernel_bench PRIVATE -O2 -Wall -Wextra)
+endif()
+
 # ============================================================================
 # 2. Reusable extensions
 # ============================================================================

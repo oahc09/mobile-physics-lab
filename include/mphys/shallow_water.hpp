@@ -62,6 +62,8 @@ private:
     ShallowWaterConfig cfg_;
     std::vector<double> h_, hu_, hv_;
     std::vector<double> hNext_, huNext_, hvNext_;
+    std::vector<double> fhX_, fuX_, fvX_;
+    std::vector<double> fhY_, fuY_, fvY_;
     double time_ = 0.0;
     std::uint64_t steps_ = 0;
 };

@@ -17,6 +17,14 @@ ShallowWater2D::ShallowWater2D(const ShallowWaterConfig& cfg) : cfg_(cfg) {
     hNext_.assign(n, cfg_.baseHeight);
     huNext_.assign(n, 0.0);
     hvNext_.assign(n, 0.0);
+    const size_t nfx = static_cast<size_t>((cfg_.nx + 1) * cfg_.ny);
+    const size_t nfy = static_cast<size_t>(cfg_.nx * (cfg_.ny + 1));
+    fhX_.assign(nfx, 0.0);
+    fuX_.assign(nfx, 0.0);
+    fvX_.assign(nfx, 0.0);
+    fhY_.assign(nfy, 0.0);
+    fuY_.assign(nfy, 0.0);
+    fvY_.assign(nfy, 0.0);
 }
 
 void ShallowWater2D::addDrop(int cx, int cy, double radiusCells, double amplitude) {
@@ -40,14 +48,13 @@ void ShallowWater2D::step(double dt) {
     const double invDx = 1.0 / cfg_.dx;
 
     // Conservative flux-form Rusanov (Local Lax-Friedrichs) update guarantees exact mass conservation!
-    // Compute horizontal face fluxes F_{x+1/2} and vertical face fluxes G_{y+1/2}
-    std::vector<double> fhX(static_cast<size_t>((nx + 1) * ny), 0.0);
-    std::vector<double> fuX(static_cast<size_t>((nx + 1) * ny), 0.0);
-    std::vector<double> fvX(static_cast<size_t>((nx + 1) * ny), 0.0);
-
-    std::vector<double> fhY(static_cast<size_t>(nx * (ny + 1)), 0.0);
-    std::vector<double> fuY(static_cast<size_t>(nx * (ny + 1)), 0.0);
-    std::vector<double> fvY(static_cast<size_t>(nx * (ny + 1)), 0.0);
+    // Reuse preallocated horizontal face fluxes F_{x+1/2} and vertical face fluxes G_{y+1/2} (zero heap allocs).
+    std::vector<double>& fhX = fhX_;
+    std::vector<double>& fuX = fuX_;
+    std::vector<double>& fvX = fvX_;
+    std::vector<double>& fhY = fhY_;
+    std::vector<double>& fuY = fuY_;
+    std::vector<double>& fvY = fvY_;
 
     auto rusanovX = [&](double hL, double huL, double hvL,
                         double hR, double huR, double hvR,

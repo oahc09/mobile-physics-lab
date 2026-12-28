@@ -154,6 +154,11 @@ void ClothUntangler::build(int vertexCount, const int* triangles, int indexCount
     overflow_.reserve(static_cast<size_t>(triCount_));
     pierces_.reserve(static_cast<size_t>(triCount_) * 2 + 16);
     cellHead_.assign(4096, -1);
+    cellStart_.assign(4097, 0);
+    cellFill_.assign(4096, 0);
+    entryTri_.reserve(static_cast<size_t>(triCount_) * 8 + 16);
+    triPos_.assign(static_cast<size_t>(triCount_) * 9, 0.0f);
+    triN_.assign(static_cast<size_t>(triCount_) * 3, 0.0f);
     last_ = ClothUntangleStats{};
 }
 

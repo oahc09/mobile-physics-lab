@@ -187,3 +187,21 @@ add_mphys_test(test_heightfield_ccd test_heightfield_ccd.cpp)
 add_mphys_test(test_bit_exact_snapshot test_bit_exact_snapshot.cpp)
 # S6 zero-copy water surface/bed export views and CPU caustics operator
 add_mphys_test(test_water_caustics test_water_caustics.cpp)
+
+# S7: Fixed-scene kernel benchmark (0 steady-state allocs, 1T/2T/4T bit-exact determinism, CLI NDJSON)
+add_executable(test_kernel_bench test_kernel_bench.cpp)
+target_link_libraries(test_kernel_bench PRIVATE mphys)
+target_compile_definitions(test_kernel_bench PRIVATE MPHYS_KERNEL_BENCH_BIN="$<TARGET_FILE:kernel_bench>")
+if(NOT MSVC)
+    target_compile_options(test_kernel_bench PRIVATE -O2 -Wall -Wextra)
+endif()
+add_dependencies(test_kernel_bench kernel_bench)
+add_test(NAME test_kernel_bench COMMAND test_kernel_bench)
+
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_FOUND)
+    add_test(
+        NAME test_bench_script
+        COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_SOURCE_DIR}/scripts -p test_bench.py -v
+    )
+endif()
