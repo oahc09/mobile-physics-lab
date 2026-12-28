@@ -62,6 +62,7 @@ add_library(mphys STATIC
     src/banded_xpbd.cpp
     src/fiber_drag.cpp
     src/pbmpm2d.cpp
+    src/heightfield_ccd.cpp
     src/broadphase.cpp
     src/scheduling.cpp
     src/softbody.cpp

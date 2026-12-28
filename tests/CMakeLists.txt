@@ -182,3 +182,5 @@ add_mphys_test(test_softbody_plasticity test_softbody_plasticity.cpp)
 add_mphys_test(test_cloth_untangle test_cloth_untangle.cpp)
 # M1 EA SEED PB-MPM 2D unified multi-material solver
 add_mphys_test(test_pbmpm2d test_pbmpm2d.cpp)
+# S4 dynamic heightfield exact raycast and particle CCD
+add_mphys_test(test_heightfield_ccd test_heightfield_ccd.cpp)
