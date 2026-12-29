@@ -1143,6 +1143,32 @@ private:
     std::vector<CellData> cells_;
 };
 
+// ============================================================================
+// S15: full portable bit-exact 4-lane transcendentals (symplect3d PR #123,
+// commits 7409712 / 65e2a6e, src/math/portable.rs). Arm Optimized Routines
+// polynomials evaluated in f64 with zero FMA contraction. NaN results always
+// carry the canonical quiet-NaN bits. Special / boundary / subnormal lanes send
+// the batch through an MPHYS_NOINLINE scalar fallback (never marked cold).
+// ============================================================================
+
+// Scalar references (bit-exact with the 4-lane versions on every backend).
+float cosScalar(float v) noexcept;
+void sinCosScalar(float v, float& s, float& c) noexcept;
+float expScalar(float v) noexcept;
+float lnScalar(float v) noexcept;
+float powfScalar(float x, float y) noexcept;
+
+// 4-lane versions. sin4 already exists from S10 and is unchanged.
+Float4 cos4(Float4 v) noexcept;
+struct SinCos4 {
+    Float4 sin;
+    Float4 cos;
+};
+SinCos4 sinCos4(Float4 v) noexcept;
+Float4 exp4(Float4 v) noexcept;
+Float4 ln4(Float4 v) noexcept;
+Float4 powf4(Float4 x, Float4 y) noexcept;
+
 // Deterministic 64-bit regression hash covering truncSatI32, floorSatI32, sin4/sin8,
 // valueNoise2_4, fbm2_4/fbm2_8, and Fbm2Table (using mphys::snapshot FNV-1a 64).
 std::uint64_t hashDetSimdRegression() noexcept;
