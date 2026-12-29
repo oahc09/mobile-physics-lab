@@ -36,6 +36,7 @@
 // cell * (nx - 1) by cell * (nz - 1). There is no surface outside that rectangle: rays
 // pass, and neither the sides nor the underside are walls.
 
+#include "mphys/det_simd.hpp"
 #include "mphys/math.hpp"
 
 #include <cstddef>
@@ -163,6 +164,23 @@ public:
     // Counts one height evaluation (4 sample reads) per step and per finite-difference tap.
     bool sphereTrace(const Vec3& origin, const Vec3& dir, float tMin, float tMax, int maxSteps,
                      float tolerance, HeightfieldHit& out, HeightfieldQueryStats* stats = nullptr) const;
+
+    // S10: Branchless 4-lane bilinear height sampling, bit-identical to 4x sampleHeight().
+    det::Float4 sampleHeightBatch4(det::Float4 x, det::Float4 z) const noexcept;
+    // Arbitrary-N batch height sampling using loadPadded4 + storeMasked4 (0 heap allocs).
+    void sampleHeightBatch(const float* xs, const float* zs, std::size_t count,
+                           float* outHeights) const noexcept;
+
+    // S10: 4-lane batch raycast with branchless SIMD AABB/height-envelope early skip and
+    // noinline exact crossing path. Returns a 4-bit hitMask (bit i set iff lane i hit);
+    // every hit is bit-identical to scalar raycast().
+    std::uint32_t queryBatch4(const Vec3 origins[4], const Vec3 dirs[4], float tMin, float tMax,
+                              HeightfieldHit outHits[4],
+                              HeightfieldQueryStats* stats = nullptr) const noexcept;
+    // Arbitrary-N batch raycast in groups of 4 with tail-lane repetition (0 heap allocs).
+    void queryBatchRays(const Vec3* origins, const Vec3* dirs, std::size_t count,
+                        float tMin, float tMax, HeightfieldHit* outHits,
+                        std::uint8_t* outHitFlags) const noexcept;
 
 private:
     static bool validShape(double originX, double originZ, double cell, int nx, int nz);

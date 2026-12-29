@@ -188,6 +188,12 @@ add_mphys_test(test_bit_exact_snapshot test_bit_exact_snapshot.cpp)
 # S6 zero-copy water surface/bed export views and CPU caustics operator
 add_mphys_test(test_water_caustics test_water_caustics.cpp)
 
+# S10: Cross-arch bit-exact 4/8-lane SIMD primitives & branchless 4-lane batch SDF queries
+add_mphys_test(test_det_simd test_det_simd.cpp)
+if(NOT MSVC)
+    set_source_files_properties(test_det_simd.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
 # S7: Fixed-scene kernel benchmark (0 steady-state allocs, 1T/2T/4T bit-exact determinism, CLI NDJSON)
 add_executable(test_kernel_bench test_kernel_bench.cpp)
 target_link_libraries(test_kernel_bench PRIVATE mphys)
@@ -200,6 +206,10 @@ add_test(NAME test_kernel_bench COMMAND test_kernel_bench)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
+    add_test(
+        NAME test_pgo_check_script
+        COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_SOURCE_DIR}/scripts -p test_pgo_check.py -v
+    )
     add_test(
         NAME test_bench_script
         COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_SOURCE_DIR}/scripts -p test_bench.py -v

@@ -36,6 +36,8 @@
 #include "mphys/cloth_untangle.hpp"
 #include "mphys/falling_leaf.hpp"
 #include "mphys/fiber_drag.hpp"
+#include "mphys/batch_sdf.hpp"
+#include "mphys/det_simd.hpp"
 #include "mphys/heightfield_ccd.hpp"
 #include "mphys/pbmpm2d.hpp"
 #include "mphys/scheduling.hpp"
@@ -546,6 +548,54 @@ inline std::uint64_t runClothUntangle(StepClock& clock) {
     return sim.stateHash();
 }
 
+
+// ---------------------------------------------------------------------------
+// 10. batch_sdf_simd: S10 4-lane bit-exact SIMD + CompoundTerrainSdf + HeightfieldCCD::queryBatch4
+// ---------------------------------------------------------------------------
+inline std::uint64_t runBatchSdfSimd(StepClock& clock) {
+    mphys::det::CompoundTerrainSdf scene;
+    (void)scene.initialize(-6.0f, 6.0f, 3);
+
+    mphys::HeightfieldCCD hf;
+    (void)hf.initialize(-4.0, -4.0, 0.5, 17, 17, [](double x, double z) {
+        return 0.4 * static_cast<double>(mphys::det::sinScalar(static_cast<float>(x * 0.7))) *
+               static_cast<double>(mphys::det::sinScalar(static_cast<float>(z * 0.6 + 1.5707963)));
+    });
+
+    constexpr std::size_t kRays = 256;
+    std::vector<mphys::det::SdfRay> rays(kRays);
+    std::vector<mphys::det::SdfHit> sdfHits(kRays);
+    std::vector<mphys::Vec3> hfOrig(kRays), hfDir(kRays);
+    std::vector<mphys::HeightfieldHit> hfHits(kRays);
+    std::vector<std::uint8_t> hfFlags(kRays, 0);
+
+    std::uint32_t rng = 0x510BAD01u;
+    for (std::size_t i = 0; i < kRays; ++i) {
+        const float ox = -3.2f + 6.4f * lcgUnit(rng);
+        const float oz = -3.2f + 6.4f * lcgUnit(rng);
+        const float oy = 2.4f + 1.5f * lcgUnit(rng);
+        const float dx = -0.25f + 0.5f * lcgUnit(rng);
+        const float dz = -0.25f + 0.5f * lcgUnit(rng);
+        const float dy = -1.0f;
+        const float inv = 1.0f / std::sqrt(dx * dx + dy * dy + dz * dz);
+        rays[i].origin[0] = ox; rays[i].origin[1] = oy; rays[i].origin[2] = oz;
+        rays[i].dir[0] = dx * inv; rays[i].dir[1] = dy * inv; rays[i].dir[2] = dz * inv;
+        hfOrig[i] = mphys::Vec3{ox, oy, oz};
+        hfDir[i] = mphys::Vec3{dx * inv, dy * inv, dz * inv};
+    }
+
+    std::uint64_t accHash = mphys::kFnv1a64Offset;
+    clock.run(kRays * 2, [&](int) {
+        mphys::det::sphereTraceBatch4(rays.data(), kRays, 0.0f, 18.0f, 48, 1.0e-3f, scene, sdfHits.data());
+        hf.queryBatchRays(hfOrig.data(), hfDir.data(), kRays, 0.0f, 18.0f, hfHits.data(), hfFlags.data());
+        for (std::size_t i = 0; i < kRays; ++i) {
+            mphys::det::hashSdfHit(accHash, sdfHits[i]);
+            mphys::det::hashHeightfieldHit(accHash, hfHits[i], hfFlags[i] != 0);
+        }
+    });
+    return accHash;
+}
+
 } // namespace detail
 
 inline const std::vector<KernelDef>& allKernels() {
@@ -559,6 +609,7 @@ inline const std::vector<KernelDef>& allKernels() {
         {"water_caustics",      "cell",     30, true,  &detail::runWaterCaustics},
         {"softbody_plasticity", "tet",      50, false, &detail::runSoftbodyPlasticity},
         {"cloth_untangle",      "vertex",   30, true,  &detail::runClothUntangle},
+        {"batch_sdf_simd",      "query",    40, false, &detail::runBatchSdfSimd},
     };
     return kKernels;
 }

@@ -62,6 +62,8 @@ add_library(mphys STATIC
     src/banded_xpbd.cpp
     src/fiber_drag.cpp
     src/pbmpm2d.cpp
+    src/det_simd.cpp
+    src/batch_sdf.cpp
     src/heightfield_ccd.cpp
     src/water_caustics.cpp
     src/broadphase.cpp
@@ -112,7 +114,7 @@ endif()
 
 # Keep AoS and SoA arithmetic identical in the mobile performance paths.
 if(NOT MSVC)
-    set_source_files_properties(src/mobile_perf.cpp src/falling_leaf.cpp src/banded_xpbd.cpp src/fiber_drag.cpp src/pbmpm2d.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    set_source_files_properties(src/mobile_perf.cpp src/falling_leaf.cpp src/banded_xpbd.cpp src/fiber_drag.cpp src/pbmpm2d.cpp src/det_simd.cpp src/batch_sdf.cpp src/heightfield_ccd.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 # Headless theory verification & benchmark runner

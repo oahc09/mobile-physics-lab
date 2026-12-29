@@ -569,4 +569,164 @@ bool HeightfieldCCD::sphereTrace(const Vec3& origin, const Vec3& dir, float tMin
     return false;
 }
 
+
+namespace {
+
+// Cold noinline helper for active ray lanes after 4-lane SIMD envelope filtering.
+// Explicitly NO __attribute__((cold)) to avoid Clang -Os degradation.
+MPHYS_NOINLINE std::uint32_t queryBatch4ActiveLanes(
+    const HeightfieldCCD& hf, std::uint32_t activeMask,
+    const Vec3 origins[4], const Vec3 dirs[4], float tMin, float tMax,
+    HeightfieldHit outHits[4], HeightfieldQueryStats* stats) noexcept {
+    std::uint32_t hitMask = 0u;
+    for (int lane = 0; lane < 4; ++lane) {
+        if (((activeMask >> lane) & 1u) == 0u) continue;
+        HeightfieldQueryStats laneStats;
+        if (hf.raycast(origins[lane], dirs[lane], tMin, tMax, outHits[lane],
+                       stats ? &laneStats : nullptr)) {
+            hitMask |= (1u << lane);
+        }
+        if (stats) {
+            stats->cellsVisited += laneStats.cellsVisited;
+            stats->blocksSkipped += laneStats.blocksSkipped;
+            stats->superBlocksSkipped += laneStats.superBlocksSkipped;
+            stats->boundReads += laneStats.boundReads;
+            stats->heightReads += laneStats.heightReads;
+            stats->steps += laneStats.steps;
+        }
+    }
+    return hitMask;
+}
+
+} // namespace
+
+det::Float4 HeightfieldCCD::sampleHeightBatch4(det::Float4 x, det::Float4 z) const noexcept {
+    if (heights_.empty()) {
+        return det::Float4::splat(std::numeric_limits<float>::quiet_NaN());
+    }
+    const auto xs = x.toArray();
+    const auto zs = z.toArray();
+    const det::Uint4 valid = det::finiteMask4(x) & det::finiteMask4(z);
+    const std::uint32_t validMask = det::movemask(valid);
+    float out[4];
+    const double maxU = static_cast<double>(nx_ - 1);
+    const double maxV = static_cast<double>(nz_ - 1);
+    for (int lane = 0; lane < 4; ++lane) {
+        if (((validMask >> lane) & 1u) == 0u) {
+            out[lane] = std::numeric_limits<float>::quiet_NaN();
+            continue;
+        }
+        // Exact same double-precision bilinear arithmetic as sampleHeight(double, double).
+        double u = (static_cast<double>(xs[lane]) - originX_) / cell_;
+        u = std::clamp(u, 0.0, maxU);
+        const int i = std::min(static_cast<int>(u), nx_ - 2);
+        const double fx = u - i;
+
+        double v = (static_cast<double>(zs[lane]) - originZ_) / cell_;
+        v = std::clamp(v, 0.0, maxV);
+        const int j = std::min(static_cast<int>(v), nz_ - 2);
+        const double fz = v - j;
+
+        const std::size_t k = static_cast<std::size_t>(j) * static_cast<std::size_t>(nx_) +
+                              static_cast<std::size_t>(i);
+        const double a = heights_[k];
+        const double b = heights_[k + 1];
+        const double c = heights_[k + static_cast<std::size_t>(nx_)];
+        const double d = heights_[k + static_cast<std::size_t>(nx_) + 1];
+        const double near = a + (b - a) * fx;
+        const double far = c + (d - c) * fx;
+        out[lane] = static_cast<float>(near + (far - near) * fz);
+    }
+    return det::Float4::load(out);
+}
+
+void HeightfieldCCD::sampleHeightBatch(const float* xs, const float* zs, std::size_t count,
+                                       float* outHeights) const noexcept {
+    if (count == 0 || !xs || !zs || !outHeights) return;
+    for (std::size_t i = 0; i < count; i += 4) {
+        const std::size_t rem = count - i;
+        const det::Float4 vx = det::loadPadded4(xs + i, rem);
+        const det::Float4 vz = det::loadPadded4(zs + i, rem);
+        det::storeMasked4(outHeights + i, rem, sampleHeightBatch4(vx, vz));
+    }
+}
+
+std::uint32_t HeightfieldCCD::queryBatch4(const Vec3 origins[4], const Vec3 dirs[4],
+                                          float tMin, float tMax, HeightfieldHit outHits[4],
+                                          HeightfieldQueryStats* stats) const noexcept {
+    if (stats) *stats = HeightfieldQueryStats{};
+    for (int i = 0; i < 4; ++i) outHits[i] = HeightfieldHit{};
+    if (heights_.empty() || !(tMin >= 0.0f) || !(tMax >= tMin) || !std::isfinite(tMin)) {
+        return 0u;
+    }
+
+    // 4-lane SIMD conservative envelope test:
+    // Rejects rays that are non-finite, zero-length, or strictly above maxHeight_ everywhere
+    // along [tMin, tMax] (when dir.y >= 0 and origin.y + dir.y * tMin > high_ + eps).
+    float oy[4], dy[4], lenSq[4];
+    float ox[4], oz[4], dx[4], dz[4];
+    for (int i = 0; i < 4; ++i) {
+        ox[i] = static_cast<float>(origins[i].x);
+        oy[i] = static_cast<float>(origins[i].y);
+        oz[i] = static_cast<float>(origins[i].z);
+        dx[i] = static_cast<float>(dirs[i].x);
+        dy[i] = static_cast<float>(dirs[i].y);
+        dz[i] = static_cast<float>(dirs[i].z);
+        lenSq[i] = dx[i] * dx[i] + dy[i] * dy[i] + dz[i] * dz[i];
+    }
+    const det::Float4 vOx = det::Float4::load(ox), vOy = det::Float4::load(oy), vOz = det::Float4::load(oz);
+    const det::Float4 vDx = det::Float4::load(dx), vDy = det::Float4::load(dy), vDz = det::Float4::load(dz);
+    const det::Uint4 valid = det::finiteMask4(vOx) & det::finiteMask4(vOy) & det::finiteMask4(vOz) &
+                             det::finiteMask4(vDx) & det::finiteMask4(vDy) & det::finiteMask4(vDz) &
+                             det::cmpgt(det::Float4::load(lenSq), det::Float4::zero());
+
+    // Conservative vertical margin for float32 vs float64 envelope check.
+    const float yMargin = std::max(1.0e-3f, std::fabs(high_) * 1.0e-4f);
+    const det::Float4 yStart = vOy + vDy * det::Float4::splat(tMin);
+    const det::Uint4 alwaysAbove =
+        det::cmpge(vDy, det::Float4::zero()) & det::cmpgt(yStart, det::Float4::splat(high_ + yMargin));
+
+    // Conservative XZ static outside check when ray moves away from map bounds.
+    const float minX = static_cast<float>(originX_) - yMargin;
+    const float maxX = static_cast<float>(originX_ + cell_ * (nx_ - 1)) + yMargin;
+    const float minZ = static_cast<float>(originZ_) - yMargin;
+    const float maxZ = static_cast<float>(originZ_ + cell_ * (nz_ - 1)) + yMargin;
+    const det::Float4 xStart = vOx + vDx * det::Float4::splat(tMin);
+    const det::Float4 zStart = vOz + vDz * det::Float4::splat(tMin);
+    const det::Uint4 missX =
+        (det::cmplt(xStart, det::Float4::splat(minX)) & det::cmple(vDx, det::Float4::zero())) |
+        (det::cmpgt(xStart, det::Float4::splat(maxX)) & det::cmpge(vDx, det::Float4::zero()));
+    const det::Uint4 missZ =
+        (det::cmplt(zStart, det::Float4::splat(minZ)) & det::cmple(vDz, det::Float4::zero())) |
+        (det::cmpgt(zStart, det::Float4::splat(maxZ)) & det::cmpge(vDz, det::Float4::zero()));
+
+    const det::Uint4 active = valid & (~alwaysAbove) & (~missX) & (~missZ);
+    const std::uint32_t activeMask = det::movemask(active);
+    if (activeMask == 0u) return 0u;
+
+    return queryBatch4ActiveLanes(*this, activeMask, origins, dirs, tMin, tMax, outHits, stats);
+}
+
+void HeightfieldCCD::queryBatchRays(const Vec3* origins, const Vec3* dirs, std::size_t count,
+                                    float tMin, float tMax, HeightfieldHit* outHits,
+                                    std::uint8_t* outHitFlags) const noexcept {
+    if (count == 0 || !origins || !dirs || !outHits) return;
+    for (std::size_t base = 0; base < count; base += 4) {
+        const std::size_t validCount = (count - base >= 4) ? 4 : (count - base);
+        Vec3 o4[4], d4[4];
+        const Vec3& lastO = origins[base + validCount - 1];
+        const Vec3& lastD = dirs[base + validCount - 1];
+        for (std::size_t l = 0; l < 4; ++l) {
+            o4[l] = (l < validCount) ? origins[base + l] : lastO;
+            d4[l] = (l < validCount) ? dirs[base + l] : lastD;
+        }
+        HeightfieldHit h4[4];
+        const std::uint32_t mask = queryBatch4(o4, d4, tMin, tMax, h4, nullptr);
+        for (std::size_t l = 0; l < validCount; ++l) {
+            outHits[base + l] = h4[l];
+            if (outHitFlags) outHitFlags[base + l] = static_cast<std::uint8_t>((mask >> l) & 1u);
+        }
+    }
+}
+
 } // namespace mphys
