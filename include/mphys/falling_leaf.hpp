@@ -146,6 +146,14 @@ struct LeafBounds {
 
 using LeafAirSampler = Vec3 (*)(const Vec3& p, double t, void* user);
 using LeafDistanceSampler = double (*)(const Vec3& p, void* user);
+// Optional batched signed-distance evaluator (symplect3d PR #110). Evaluates `count` points given
+// as three contiguous coordinate arrays and writes `count` distances. It stands for the same
+// field as LeafDistanceSampler and is unioned with the bounds like it. While it is set it takes
+// the place of the scalar distance sampler, and single-point queries (sweep, normals) call it
+// with count == 1. Arrays are 64-byte aligned
+// and, for count > 2, padded to a multiple of 4 by repeating the last point.
+using LeafBatchDistanceSampler = void (*)(const float* x, const float* y, const float* z, float* dist,
+                                          int count, void* user);
 
 // Read-only view of the 16-byte aligned SoA state. Each array holds paddedCount floats.
 struct LeafSoAView {
@@ -196,6 +204,14 @@ public:
     // Optional external samplers. Air is added to the wind field; distance is unioned with bounds.
     void setAirSampler(LeafAirSampler fn, void* user = nullptr) { airFn_ = fn; airUser_ = user; }
     void setDistanceSampler(LeafDistanceSampler fn, void* user = nullptr) { distFn_ = fn; distUser_ = user; wakeAll(); }
+    void setBatchDistanceSampler(LeafBatchDistanceSampler fn, void* user = nullptr) { batchFn_ = fn; batchUser_ = user; wakeAll(); }
+    // Batched contact (default on) resolves the contacts of up to 64 leaves per block together:
+    // one branchless list of the leaves near the collider, one wide distance evaluation per
+    // contact point of the blade, and the center distance measured once per substep.
+    // Turning it off selects the scalar reference path with the same arithmetic (tests).
+    void setBatchContact(bool on) { batchContact_ = on; }
+    bool batchContact() const { return batchContact_; }
+    static constexpr int kContactBatch = 64;
 
     // Applies a gesture. Returns the number of leaves inside the radius, or -1 on invalid input.
     int applyGesture(const LeafGesture& g);
@@ -267,6 +283,9 @@ private:
     void* airUser_ = nullptr;
     LeafDistanceSampler distFn_ = nullptr;
     void* distUser_ = nullptr;
+    LeafBatchDistanceSampler batchFn_ = nullptr;
+    void* batchUser_ = nullptr;
+    bool batchContact_ = true;
     WorkerPool* pool_ = nullptr;
     bool useNeon_ = true;
     bool sleeping_ = true;

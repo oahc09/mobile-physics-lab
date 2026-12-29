@@ -321,9 +321,12 @@ struct Collider {
     const SdfScene* sdf = nullptr;
     LeafDistanceSampler fn = nullptr;
     void* user = nullptr;
+    LeafBatchDistanceSampler batch = nullptr;
+    void* batchUser = nullptr;
 
-    bool swept() const { return sdf != nullptr || fn != nullptr; }
-    float dist(V3 p) const {
+    bool swept() const { return sdf != nullptr || fn != nullptr || batch != nullptr; }
+    // Distance of the built-in bounds and SDF scene, without the external samplers.
+    float builtin(V3 p) const {
         float d = kOpen;
         if (ground) d = std::min(d, dot(gn, p) - go);
         if (box) {
@@ -336,7 +339,17 @@ struct Collider {
             if (std::isnan(s)) return s;
             d = std::min(d, s);
         }
-        if (fn) {
+        return d;
+    }
+    float dist(V3 p) const {
+        float d = builtin(p);
+        if (batch) {
+            alignas(16) float q[3] = {p.x, p.y, p.z};
+            float s = kOpen;
+            batch(q, q + 1, q + 2, &s, 1, batchUser);
+            if (std::isnan(s)) return s;
+            d = std::min(d, s);
+        } else if (fn) {
             const float s = float(fn(d3(p), user));
             if (std::isnan(s)) return s;
             d = std::min(d, s);
@@ -411,6 +424,74 @@ bool sweep(const Solver& s, Flight& f, int l, V3 before, const Collider& c) {
     return true;
 }
 
+// Contact response of one blade point. `r` is the point in blade axes, `nw` the world normal out
+// of the collider. Pushes the point out, stops its approach and applies Coulomb friction.
+void resolvePoint(const Solver& s, Q4 turn, Q4 inv, V3 wind, V3 r, float a, float b, V3 im, V3 ii, V3 nw,
+                  float depth, V3& u, V3& w, V3& moved) {
+    moved = plus(moved, mul(nw, depth));
+    auto gain = [&](V3 d) {
+        const V3 arm = cross(r, d);
+        return d.x * d.x * im.x + arm.x * arm.x * ii.x + d.y * d.y * im.y + arm.y * arm.y * ii.y +
+               d.z * d.z * im.z + arm.z * arm.z * ii.z;
+    };
+    auto push = [&](V3 d, float j) {
+        const V3 arm = cross(r, d);
+        u = {u.x + d.x * j * im.x, u.y + d.y * j * im.y, u.z + d.z * j * im.z};
+        w = {w.x + arm.x * j * ii.x, w.y + arm.y * j * ii.y, w.z + arm.z * j * ii.z};
+        return plus(plus(wind, u), cross(w, r));
+    };
+    const V3 n = rotate(inv, nw);
+    const float approach = -dot(push(n, 0.0f), n);
+    if (approach <= 0.0f) return;
+    const float impulse = approach / gain(n);
+    V3 slip = push(n, impulse);
+    // Torsional friction about the contact normal, so a flat leaf does not keep spinning in place.
+    const float twist = dot(w, n);
+    if (twist != 0.0f && s.friction > 0.0f) {
+        const float it = n.x * n.x * ii.x + n.y * n.y * ii.y + n.z * n.z * ii.z;
+        const float lever = 0.25f * std::min(a, b);
+        const float limit = s.friction * impulse * lever * it;
+        const float dw = std::max(-limit, std::min(limit, twist));
+        w = sub(w, mul(n, dw));
+    }
+    slip = sub(slip, mul(n, dot(slip, n)));
+    const float speed = std::sqrt(dot(slip, slip));
+    if (speed > 0.0f) {
+        const V3 dir = mul(slip, 1.0f / speed);
+        const float stop = speed / gain(dir);
+        const float grip = -std::min(stop, s.friction * impulse);
+        push(dir, grip);
+        // Undo the slip already integrated this substep so resting leaves do not creep.
+        const V3 back{dir.x * grip * im.x * s.h, dir.y * grip * im.y * s.h, dir.z * grip * im.z * s.h};
+        moved = plus(moved, rotate(turn, back));
+    }
+}
+
+// Planar colliders: a blade whose center is clear and whose ends cannot reach the surface, away
+// from corners, needs no point tests.
+bool planarClear(const Solver& s, const Collider& c, V3 center, float distance, V3 ex, V3 ez, float reach) {
+    if (c.swept() || !(distance > s.clearance)) return false;
+    V3 n0;
+    c.normal(center, n0);
+    const float extent = std::max(std::fabs(dot(ex, n0)), std::fabs(dot(ez, n0)));
+    return distance - extent > s.clearance && !c.nearCorner(center, reach);
+}
+
+// Final guard: keep the center itself outside an analytic collider.
+bool guardCenter(const Solver& s, const Collider& c, V3 start, V3& moved) {
+    const V3 center = plus(start, moved);
+    const float cd = c.dist(center);
+    if (badDist(cd)) return false;
+    if (cd < s.clearance) {
+        V3 n;
+        if (!c.normal(center, n)) return false;
+        moved = plus(moved, mul(n, s.clearance - cd));
+    }
+    return true;
+}
+
+// Scalar reference contact of one leaf. The center distance is measured once and reused for the
+// center point of the blade (symplect3d PR #110); there is no second center query afterwards.
 bool touch(const Solver& s, Flight& f, int l, const Collider& c, bool& contact) {
     const V3 start = get3(f.start, l);
     V3 moved = get3(f.moved, l);
@@ -430,17 +511,10 @@ bool touch(const Solver& s, Flight& f, int l, const Collider& c, bool& contact) 
     const V3 ii{1.0f / I.x, 1.0f / I.y, 1.0f / I.z};
     const float a = f.size.v[l] * s.halfA, b = f.size.v[l] * s.halfB;
     const V3 ex = rotate(turn, {a, 0, 0}), ez = rotate(turn, {0, 0, b});
-    if (!c.swept() && distance > s.clearance) {
-        // Planar colliders: skip when no blade end can reach the surface.
-        V3 n0;
-        c.normal(position(moved, {0, 0, 0}), n0);
-        const float extent = std::max(std::fabs(dot(ex, n0)), std::fabs(dot(ez, n0)));
-        if (distance - extent > s.clearance && !c.nearCorner(position(moved, {0, 0, 0}), f.reach.v[l])) return true;
-    }
+    if (planarClear(s, c, position(moved, {0, 0, 0}), distance, ex, ez, f.reach.v[l])) return true;
     const V3 points[5] = {{0, 0, 0}, {a, 0, 0}, {-a, 0, 0}, {0, 0, b}, {0, 0, -b}};
     const V3 arms[5] = {{0, 0, 0}, ex, mul(ex, -1.0f), ez, mul(ez, -1.0f)};
     for (int k = 0; k < 5; ++k) {
-        const V3 r = points[k];
         const V3 point = position(moved, arms[k]);
         const float dist = k == 0 ? distance : c.dist(point);
         if (!std::isfinite(dist)) return false;
@@ -449,57 +523,207 @@ bool touch(const Solver& s, Flight& f, int l, const Collider& c, bool& contact) 
         contact = true;
         V3 nw;
         if (!c.normal(point, nw)) return false;
-        moved = plus(moved, mul(nw, depth));
-        auto gain = [&](V3 d) {
-            const V3 arm = cross(r, d);
-            return d.x * d.x * im.x + arm.x * arm.x * ii.x + d.y * d.y * im.y + arm.y * arm.y * ii.y +
-                   d.z * d.z * im.z + arm.z * arm.z * ii.z;
-        };
-        auto push = [&](V3 d, float j) {
-            const V3 arm = cross(r, d);
-            u = {u.x + d.x * j * im.x, u.y + d.y * j * im.y, u.z + d.z * j * im.z};
-            w = {w.x + arm.x * j * ii.x, w.y + arm.y * j * ii.y, w.z + arm.z * j * ii.z};
-            return plus(plus(wind, u), cross(w, r));
-        };
-        const V3 n = rotate(inv, nw);
-        const float approach = -dot(push(n, 0.0f), n);
-        if (approach <= 0.0f) continue;
-        const float impulse = approach / gain(n);
-        V3 slip = push(n, impulse);
-        // Torsional friction about the contact normal, so a flat leaf does not keep spinning in place.
-        const float twist = dot(w, n);
-        if (twist != 0.0f && s.friction > 0.0f) {
-            const float it = n.x * n.x * ii.x + n.y * n.y * ii.y + n.z * n.z * ii.z;
-            const float lever = 0.25f * std::min(a, b);
-            const float limit = s.friction * impulse * lever * it;
-            const float dw = std::max(-limit, std::min(limit, twist));
-            w = sub(w, mul(n, dw));
-        }
-        slip = sub(slip, mul(n, dot(slip, n)));
-        const float speed = std::sqrt(dot(slip, slip));
-        if (speed > 0.0f) {
-            const V3 dir = mul(slip, 1.0f / speed);
-            const float stop = speed / gain(dir);
-            const float grip = -std::min(stop, s.friction * impulse);
-            push(dir, grip);
-            // Undo the slip already integrated this substep so resting leaves do not creep.
-            const V3 back{dir.x * grip * im.x * s.h, dir.y * grip * im.y * s.h, dir.z * grip * im.z * s.h};
-            moved = plus(moved, rotate(turn, back));
-        }
+        resolvePoint(s, turn, inv, wind, points[k], a, b, im, ii, nw, depth, u, w, moved);
     }
-    // Final guard: keep the center itself outside.
-    const V3 center = position(moved, {0, 0, 0});
-    const float cd = c.dist(center);
-    if (badDist(cd)) return false;
-    if (cd < s.clearance) {
-        V3 n;
-        if (!c.normal(center, n)) return false;
-        moved = plus(moved, mul(n, s.clearance - cd));
-    }
+    // Analytic bounds (plane, container) are cheap to measure again, so keep the center itself
+    // outside. Sampled colliders skip this second center query (one center query per substep).
+    if (!c.swept() && !guardCenter(s, c, start, moved)) return false;
     set3(f.velocity, l, u);
     set3(f.spin, l, w);
     set3(f.moved, l, moved);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Batched contact of up to 64 leaves (symplect3d PR #110, src/leaf.rs Landed / Sunk).
+// Leaves that may touch the collider are listed without branches, their centers are measured
+// together, the landed ones are listed again, and each of the five blade points is evaluated
+// for all landed blades before the next point. A leaf that fails ends the lists before it, so
+// later leaves are neither pushed nor measured.
+// ---------------------------------------------------------------------------
+constexpr int kBlock = FallingLeaves::kContactBatch;
+constexpr int kBlockFlights = kBlock / kLanes;
+
+struct alignas(64) ContactBatch {
+    int leaf[kBlock];
+    float turn[4][kBlock];
+    float half[2][kBlock];
+    float start[3][kBlock];
+    float moved[3][kBlock];
+    float ends[2][3][kBlock];
+    float point[3][kBlock];
+    float distance[kBlock];
+    std::uint8_t skip[kBlock];
+    // Points of the landed leaves that have sunk in.
+    int from[kBlock];
+    float spoint[3][kBlock];
+    float normal[3][kBlock];
+    float depth[kBlock];
+};
+
+inline int paddedCount(int count) { return count > 2 ? (count + 3) / 4 * 4 : count; }
+
+// Measures the current points of the first `count` entries. Tail lanes repeat the last point.
+void measureBatch(ContactBatch& t, int count, const Collider& c) {
+    if (count <= 0) return;
+    const int lanes = paddedCount(count);
+    for (int n = count; n < lanes; ++n)
+        for (int k = 0; k < 3; ++k) t.point[k][n] = t.point[k][count - 1];
+    if (c.batch) {
+        c.batch(t.point[0], t.point[1], t.point[2], t.distance, lanes, c.batchUser);
+        if (c.ground || c.box || c.sdf) {
+            for (int n = 0; n < count; ++n) {
+                const float b = c.builtin({t.point[0][n], t.point[1][n], t.point[2][n]});
+                const float s = t.distance[n];
+                t.distance[n] = std::isnan(b) ? b : std::min(b, s);
+            }
+        }
+        return;
+    }
+    // Built-in plane / container / SDF scene, or the scalar sampler. Straight-line per point for
+    // the plane, so the loop vectorizes.
+    for (int n = 0; n < lanes; ++n) t.distance[n] = c.dist({t.point[0][n], t.point[1][n], t.point[2][n]});
+}
+
+bool touchBatch(const Solver& s, Flight* flights, int count, ContactBatch& t, const Collider& c, bool* touched) {
+    auto flightOf = [&](int leaf) -> Flight& { return flights[leaf / kLanes]; };
+    int near = 0;
+    for (int f = 0; f < (count + kLanes - 1) / kLanes; ++f) {
+        const Flight& fl = flights[f];
+        bool clear = true;
+        for (int l = 0; l < kLanes; ++l) clear &= fl.gap.v[l] > fl.reach.v[l];
+        if (clear) continue;
+        for (int l = 0; l < std::min(kLanes, count - f * kLanes); ++l) {
+            const bool c0 = fl.gap.v[l] > fl.reach.v[l];
+            t.leaf[near] = f * kLanes + l;
+            near += c0 ? 0 : 1;
+        }
+    }
+    if (near == 0) return true;
+    for (int n = 0; n < near; ++n) {
+        const Flight& fl = flightOf(t.leaf[n]);
+        const int l = t.leaf[n] % kLanes;
+        for (int k = 0; k < 3; ++k) t.point[k][n] = fl.start[k].v[l] + fl.moved[k].v[l];
+    }
+    measureBatch(t, near, c);
+    bool failed = false;
+    int landed = 0;
+    for (int n = 0; n < near; ++n) {
+        const int leaf = t.leaf[n];
+        const float distance = t.distance[n];
+        if (badDist(distance)) {
+            failed = true;
+            break;
+        }
+        Flight& fl = flightOf(leaf);
+        const int l = leaf % kLanes;
+        fl.gap.v[l] = distance;
+        t.leaf[landed] = leaf;
+        t.distance[landed] = distance;
+        landed += distance <= fl.reach.v[l] ? 1 : 0;
+    }
+    if (landed == 0) return !failed;
+    for (int n = 0; n < landed; ++n) {
+        const Flight& fl = flightOf(t.leaf[n]);
+        const int l = t.leaf[n] % kLanes;
+        for (int k = 0; k < 3; ++k) {
+            t.start[k][n] = fl.start[k].v[l];
+            t.moved[k][n] = fl.moved[k].v[l];
+        }
+        for (int k = 0; k < 4; ++k) t.turn[k][n] = fl.turn[k].v[l];
+        t.half[0][n] = fl.size.v[l] * s.halfA;
+        t.half[1][n] = fl.size.v[l] * s.halfB;
+        const Q4 turn{t.turn[0][n], t.turn[1][n], t.turn[2][n], t.turn[3][n]};
+        const V3 ex = rotate(turn, {t.half[0][n], 0, 0}), ez = rotate(turn, {0, 0, t.half[1][n]});
+        const V3 center{t.start[0][n] + t.moved[0][n], t.start[1][n] + t.moved[1][n], t.start[2][n] + t.moved[2][n]};
+        t.skip[n] = planarClear(s, c, center, t.distance[n], ex, ez, fl.reach.v[l]) ? 1 : 0;
+    }
+    const int lanes = paddedCount(landed);
+    for (int n = 0; n < lanes; ++n) {
+        const int m = std::min(n, landed - 1);
+        const Q4 turn{t.turn[0][m], t.turn[1][m], t.turn[2][m], t.turn[3][m]};
+        const V3 along = rotate(turn, {t.half[0][m], 0, 0});
+        const V3 across = rotate(turn, {0, 0, t.half[1][m]});
+        t.ends[0][0][n] = along.x; t.ends[0][1][n] = along.y; t.ends[0][2][n] = along.z;
+        t.ends[1][0][n] = across.x; t.ends[1][1][n] = across.y; t.ends[1][2][n] = across.z;
+    }
+    static const float kPoints[5][2] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    for (int k = 0; k < 5 && landed > 0; ++k) {
+        const float px = kPoints[k][0], pz = kPoints[k][1];
+        for (int n = 0; n < lanes; ++n) {
+            for (int cc = 0; cc < 3; ++cc) {
+                const float arm = px * t.ends[0][cc][n] + pz * t.ends[1][cc][n];
+                t.point[cc][n] = t.start[cc][n] + (t.moved[cc][n] + arm);
+            }
+        }
+        // The distance of the center is already known.
+        if (k > 0) {
+            measureBatch(t, landed, c);
+        }
+        int deep = 0;
+        for (int n = 0; n < landed; ++n) {
+            const float dist = t.distance[n];
+            if (t.skip[n]) continue;
+            if (!std::isfinite(dist)) {
+                failed = true;
+                landed = n;
+                break;
+            }
+            const float depth = s.clearance - dist;
+            t.from[deep] = n;
+            t.depth[deep] = depth;
+            deep += depth > 0.0f ? 1 : 0;
+        }
+        if (deep == 0) continue;
+        int kept = 0;
+        for (int m = 0; m < deep; ++m) {
+            const int n = t.from[m];
+            const V3 point{t.point[0][n], t.point[1][n], t.point[2][n]};
+            V3 nw;
+            if (!c.normal(point, nw)) {
+                failed = true;
+                landed = n;
+                break;
+            }
+            t.from[kept] = n;
+            t.depth[kept] = t.depth[m];
+            t.normal[0][kept] = nw.x; t.normal[1][kept] = nw.y; t.normal[2][kept] = nw.z;
+            ++kept;
+        }
+        for (int m = 0; m < kept; ++m) {
+            const int n = t.from[m];
+            Flight& fl = flightOf(t.leaf[n]);
+            const int l = t.leaf[n] % kLanes;
+            const Q4 turn = getQ(fl, l);
+            const Q4 inv = inverse(turn);
+            const V3 wind = rotate(inv, get3(fl.wind, l));
+            V3 u = get3(fl.velocity, l);
+            V3 w = get3(fl.spin, l);
+            V3 moved{t.moved[0][n], t.moved[1][n], t.moved[2][n]};
+            const float a = t.half[0][n], b = t.half[1][n];
+            const V3 im{1.0f, 1.0f / fl.mass.v[l], 1.0f};
+            const V3 I = get3(fl.inertia, l);
+            const V3 ii{1.0f / I.x, 1.0f / I.y, 1.0f / I.z};
+            const V3 r{px * a, 0.0f, pz * b};
+            const V3 nw{t.normal[0][m], t.normal[1][m], t.normal[2][m]};
+            resolvePoint(s, turn, inv, wind, r, a, b, im, ii, nw, t.depth[m], u, w, moved);
+            set3(fl.velocity, l, u);
+            set3(fl.spin, l, w);
+            t.moved[0][n] = moved.x; t.moved[1][n] = moved.y; t.moved[2][n] = moved.z;
+            touched[t.leaf[n]] = true;
+        }
+        if (failed) break;
+    }
+    for (int n = 0; n < landed; ++n) {
+        V3 moved{t.moved[0][n], t.moved[1][n], t.moved[2][n]};
+        if (!c.swept()) {
+            const V3 start{t.start[0][n], t.start[1][n], t.start[2][n]};
+            if (!guardCenter(s, c, start, moved)) failed = true;
+        }
+        Flight& fl = flightOf(t.leaf[n]);
+        set3(fl.moved, t.leaf[n] % kLanes, moved);
+    }
+    return !failed;
 }
 
 Collider makeCollider(const LeafBounds& b, LeafDistanceSampler fn, void* user) {
@@ -513,6 +737,14 @@ Collider makeCollider(const LeafBounds& b, LeafDistanceSampler fn, void* user) {
     c.sdf = (b.sdf && b.sdf->root() >= 0) ? b.sdf : nullptr;
     c.fn = fn;
     c.user = user;
+    return c;
+}
+
+Collider makeCollider(const LeafBounds& b, LeafDistanceSampler fn, void* user, LeafBatchDistanceSampler batch,
+                      void* batchUser) {
+    Collider c = makeCollider(b, fn, user);
+    c.batch = batch;
+    c.batchUser = batchUser;
     return c;
 }
 
@@ -758,7 +990,7 @@ bool FallingLeaves::setBounds(const LeafBounds& b) {
 }
 
 bool FallingLeaves::hasCollider() const {
-    return bounds_.groundEnabled || bounds_.containerEnabled || (bounds_.sdf && bounds_.sdf->root() >= 0) || distFn_;
+    return bounds_.groundEnabled || bounds_.containerEnabled || (bounds_.sdf && bounds_.sdf->root() >= 0) || distFn_ || batchFn_;
 }
 
 double FallingLeaves::colliderDistance(const Vec3& p) const {
@@ -864,7 +1096,7 @@ bool FallingLeaves::step(const LeafStep& s) {
     arena_.reset();
     float* air = arena_.allocArray<float>(3 * std::size_t(padded_));
     const Vec3 frozen = d3(frozenWind(wind_, time_));
-    const Collider col = makeCollider(bounds_, distFn_, distUser_);
+    const Collider col = makeCollider(bounds_, distFn_, distUser_, batchFn_, batchUser_);
     const bool collide = hasCollider();
     const bool doSweep = col.swept();
 
@@ -876,86 +1108,152 @@ bool FallingLeaves::step(const LeafStep& s) {
     for (int k = 0; k < kAllLanes; ++k) { src[k] = state_.lane(k); dst[k] = next_.lane(k); }
 
     std::atomic<bool> ok{true};
-    const int groups = (count_ + kLanes - 1) / kLanes;
-    auto runGroups = [&](int g0, int g1) {
-        Flight f;
-        for (int g = g0; g < g1; ++g) {
-            const int first = g * kLanes;
-            const int n = std::min(kLanes, count_ - first);
-            bool asleep[kLanes] = {false, false, false, false};
-            int awake = 0;
-            for (int l = 0; l < n; ++l) {
-                const int i = first + l;
-                const V3 wind = v3(airAt(Vec3{src[PX][i], src[PY][i], src[PZ][i]}, frozen));
-                if (!finite(wind)) { ok.store(false, std::memory_order_relaxed); return; }
-                air[i] = wind.x; air[padded_ + i] = wind.y; air[2 * padded_ + i] = wind.z;
-                if (sleepOn && !envChanged && src[REST][i] >= kSleepFrames) {
-                    const V3 dw = sub(wind, {src[AX][i], src[AY][i], src[AZ][i]});
-                    asleep[l] = dot(dw, dw) < kWakeAir * kWakeAir;
+    const int blocks = (count_ + kBlock - 1) / kBlock;
+    const bool batched = batchContact_;
+    auto runBlocks = [&](int b0, int b1) {
+        Flight flights[kBlockFlights];
+        // Kept off the stack: a stack-resident batch buffer made GCC -O2 spill the flight
+        // state of the integration loop and slowed open-air steps by about 2.5x.
+        alignas(64) static thread_local ContactBatch contacts;
+        for (int b = b0; b < b1; ++b) {
+            const int blockFirst = b * kBlock;
+            const int blockCount = std::min(kBlock, count_ - blockFirst);
+            const int groups = (blockCount + kLanes - 1) / kLanes;
+            bool asleep[kBlock] = {};
+            bool held[kBlock] = {};   // leaves of groups that sleep as a whole
+            std::uint8_t windCached[kBlock] = {};
+            V3 windCache[kBlock];
+            int awakeBlock = 0;
+            for (int g = 0; g < groups; ++g) {
+                const int first = blockFirst + g * kLanes;
+                const int n = std::min(kLanes, count_ - first);
+                int awake = 0;
+                for (int l = 0; l < n; ++l) {
+                    const int i = first + l;
+                    const int k = i - blockFirst;
+                    // The first wind sample of a leaf is kept, so a leaf is sampled once per step.
+                    V3 wind;
+                    if (windCached[k]) {
+                        wind = windCache[k];
+                    } else {
+                        wind = v3(airAt(Vec3{src[PX][i], src[PY][i], src[PZ][i]}, frozen));
+                        windCache[k] = wind;
+                        windCached[k] = 1;
+                    }
+                    if (!finite(wind)) { ok.store(false, std::memory_order_relaxed); return; }
+                    air[i] = wind.x; air[padded_ + i] = wind.y; air[2 * padded_ + i] = wind.z;
+                    if (sleepOn && !envChanged && src[REST][i] >= kSleepFrames) {
+                        const V3 dw = sub(wind, {src[AX][i], src[AY][i], src[AZ][i]});
+                        asleep[k] = dot(dw, dw) < kWakeAir * kWakeAir;
+                    }
+                    if (!asleep[k]) ++awake;
                 }
-                if (!asleep[l]) ++awake;
+                if (awake == 0) {
+                    for (int l = 0; l < n; ++l) held[first + l - blockFirst] = true;
+                } else {
+                    awakeBlock += awake;
+                }
             }
-            if (awake == 0) {
-                for (int k = 0; k < kAllLanes; ++k) std::memcpy(dst[k] + first, src[k] + first, sizeof(float) * n);
+            if (awakeBlock == 0) {
+                for (int k = 0; k < kAllLanes; ++k)
+                    std::memcpy(dst[k] + blockFirst, src[k] + blockFirst, sizeof(float) * std::size_t(blockCount));
                 continue;
             }
-            bool touched[kLanes] = {false, false, false, false};
-            for (int l = 0; l < kLanes; ++l) {
-                const int i = first + (l < n ? l : 0);
-                const V3 c{src[PX][i], src[PY][i], src[PZ][i]};
-                const V3 wind{air[i], air[padded_ + i], air[2 * padded_ + i]};
-                const float sz = src[SZ][i];
-                const float area = sz * sz;
-                const V3 I{area * (solver.inertia.x + sz * solver.added.y), area * solver.inertia.y,
-                           area * (solver.inertia.z + sz * solver.added.z)};
-                if (!std::isnormal(I.x) || !std::isnormal(I.y) || !std::isnormal(I.z)) {
-                    ok.store(false, std::memory_order_relaxed); return;
-                }
-                const Q4 q{src[QX][i], src[QY][i], src[QZ][i], src[QW][i]};
-                const Q4 iq = inverse(q);
-                set3(f.velocity, l, rotate(iq, sub({src[VX][i], src[VY][i], src[VZ][i]}, wind)));
-                set3(f.spin, l, rotate(iq, {src[WX][i], src[WY][i], src[WZ][i]}));
-                set3(f.start, l, c);
-                set3(f.moved, l, {0, 0, 0});
-                set3(f.wind, l, wind);
-                set3(f.inertia, l, I);
-                setQ(f, l, q);
-                f.size.v[l] = sz;
-                f.mass.v[l] = 1.0f + sz * solver.added.x;
-                f.reach.v[l] = sz * std::max(solver.halfA, solver.halfB) + solver.clearance;
-                f.gap.v[l] = kOpen;
-                if (collide && l < n && !asleep[l]) {
-                    const float d = col.dist(c);
-                    if (badDist(d)) { ok.store(false, std::memory_order_relaxed); return; }
-                    f.gap.v[l] = d;
+            bool touched[kBlock] = {};
+            for (int g = 0; g < groups; ++g) {
+                Flight& f = flights[g];
+                const int first = blockFirst + g * kLanes;
+                const int n = std::min(kLanes, count_ - first);
+                for (int l = 0; l < kLanes; ++l) {
+                    const int i = first + (l < n ? l : 0);
+                    const int k = first + l - blockFirst;
+                    const V3 c{src[PX][i], src[PY][i], src[PZ][i]};
+                    const V3 wind{air[i], air[padded_ + i], air[2 * padded_ + i]};
+                    const float sz = src[SZ][i];
+                    const float area = sz * sz;
+                    const V3 I{area * (solver.inertia.x + sz * solver.added.y), area * solver.inertia.y,
+                               area * (solver.inertia.z + sz * solver.added.z)};
+                    if (!std::isnormal(I.x) || !std::isnormal(I.y) || !std::isnormal(I.z)) {
+                        ok.store(false, std::memory_order_relaxed); return;
+                    }
+                    const Q4 q{src[QX][i], src[QY][i], src[QZ][i], src[QW][i]};
+                    const Q4 iq = inverse(q);
+                    set3(f.velocity, l, rotate(iq, sub({src[VX][i], src[VY][i], src[VZ][i]}, wind)));
+                    set3(f.spin, l, rotate(iq, {src[WX][i], src[WY][i], src[WZ][i]}));
+                    set3(f.start, l, c);
+                    set3(f.moved, l, {0, 0, 0});
+                    set3(f.wind, l, wind);
+                    set3(f.inertia, l, I);
+                    setQ(f, l, q);
+                    f.size.v[l] = sz;
+                    f.mass.v[l] = 1.0f + sz * solver.added.x;
+                    f.reach.v[l] = sz * std::max(solver.halfA, solver.halfB) + solver.clearance;
+                    f.gap.v[l] = kOpen;
+                    const bool inactive = l >= n || held[std::min(k, kBlock - 1)];
+                    if (inactive) {
+                        // Never reaches the collider, so the contact lists skip it.
+                        f.gap.v[l] = kOpen;
+                        f.reach.v[l] = -kOpen;
+                    } else if (collide) {
+                        const float d = col.dist(c);
+                        if (badDist(d)) { ok.store(false, std::memory_order_relaxed); return; }
+                        f.gap.v[l] = d;
+                    }
                 }
             }
             for (int sub_ = 0; sub_ < s.substeps; ++sub_) {
-                L4 prev[3];
-                L4 prevGap;
-                if (doSweep) { prev[0] = f.moved[0]; prev[1] = f.moved[1]; prev[2] = f.moved[2]; prevGap = f.gap; }
-#ifdef __ARM_NEON
-                if (useNeon_) advance<Neon4>(solver, f);
-                else advance<Scalar4>(solver, f);
-#else
-                advance<Scalar4>(solver, f);
-#endif
-                if (!collide) continue;
-                for (int l = 0; l < n; ++l) {
-                    if (f.gap.v[l] > f.reach.v[l]) continue;
-                    // Only a substep longer than the free distance can cross an obstacle.
-                    if (doSweep && f.gap.v[l] <= solver.clearance && prevGap.v[l] > solver.clearance) {
-                        if (!sweep(solver, f, l, get3(prev, l), col)) { ok.store(false, std::memory_order_relaxed); return; }
+                L4 prev[kBlockFlights][3];
+                L4 prevGap[kBlockFlights];
+                for (int g = 0; g < groups; ++g) {
+                    Flight& f = flights[g];
+                    if (doSweep) {
+                        prev[g][0] = f.moved[0]; prev[g][1] = f.moved[1]; prev[g][2] = f.moved[2];
+                        prevGap[g] = f.gap;
                     }
-                    if (!touch(solver, f, l, col, touched[l])) { ok.store(false, std::memory_order_relaxed); return; }
+#ifdef __ARM_NEON
+                    if (useNeon_) advance<Neon4>(solver, f);
+                    else advance<Scalar4>(solver, f);
+#else
+                    advance<Scalar4>(solver, f);
+#endif
+                }
+                if (!collide) continue;
+                if (doSweep) {
+                    for (int k = 0; k < blockCount; ++k) {
+                        if (held[k]) continue;
+                        Flight& f = flights[k / kLanes];
+                        const int l = k % kLanes;
+                        if (f.gap.v[l] > f.reach.v[l]) continue;
+                        // Only a substep longer than the free distance can cross an obstacle.
+                        if (f.gap.v[l] <= solver.clearance && prevGap[k / kLanes].v[l] > solver.clearance) {
+                            if (!sweep(solver, f, l, get3(prev[k / kLanes], l), col)) {
+                                ok.store(false, std::memory_order_relaxed); return;
+                            }
+                        }
+                    }
+                }
+                if (batched) {
+                    if (!touchBatch(solver, flights, blockCount, contacts, col, touched)) {
+                        ok.store(false, std::memory_order_relaxed); return;
+                    }
+                } else {
+                    for (int k = 0; k < blockCount; ++k) {
+                        if (held[k]) continue;
+                        Flight& f = flights[k / kLanes];
+                        const int l = k % kLanes;
+                        if (f.gap.v[l] > f.reach.v[l]) continue;
+                        if (!touch(solver, f, l, col, touched[k])) { ok.store(false, std::memory_order_relaxed); return; }
+                    }
                 }
             }
-            for (int l = 0; l < n; ++l) {
-                const int i = first + l;
-                if (asleep[l]) {
-                    for (int k = 0; k < kAllLanes; ++k) dst[k][i] = src[k][i];
+            for (int k = 0; k < blockCount; ++k) {
+                const int i = blockFirst + k;
+                if (asleep[k]) {
+                    for (int q = 0; q < kAllLanes; ++q) dst[q][i] = src[q][i];
                     continue;
                 }
+                const Flight& f = flights[k / kLanes];
+                const int l = k % kLanes;
                 const Q4 q = getQ(f, l);
                 const V3 p = plus(get3(f.start, l), get3(f.moved, l));
                 const V3 v = plus(rotate(q, get3(f.velocity, l)), get3(f.wind, l));
@@ -966,7 +1264,7 @@ bool FallingLeaves::step(const LeafStep& s) {
                 dst[WX][i] = w.x; dst[WY][i] = w.y; dst[WZ][i] = w.z;
                 dst[QX][i] = q.x; dst[QY][i] = q.y; dst[QZ][i] = q.z; dst[QW][i] = q.w;
                 float rest = 0.0f;
-                if (sleepOn && touched[l] && !envChanged && dot(v, v) < 0.03f * 0.03f && dot(w, w) < 1.0f * 1.0f) {
+                if (sleepOn && touched[k] && !envChanged && dot(v, v) < 0.03f * 0.03f && dot(w, w) < 1.0f * 1.0f) {
                     const float prevRest = src[REST][i] >= kSleepFrames ? 0.0f : src[REST][i];
                     rest = prevRest + 1.0f;
                     if (rest >= kSleepFrames) {
@@ -980,14 +1278,14 @@ bool FallingLeaves::step(const LeafStep& s) {
         }
     };
 
-    if (groups > 0) {
+    if (blocks > 0) {
         if (pool_) {
             ParallelForOptions opt;
-            opt.grain = 16;
-            opt.minItems = 32;
-            pool_->parallelFor(groups, runGroups, opt);
+            opt.grain = 1;
+            opt.minItems = 2;
+            pool_->parallelFor(blocks, runBlocks, opt);
         } else {
-            runGroups(0, groups);
+            runBlocks(0, blocks);
         }
     }
     if (!ok.load(std::memory_order_relaxed)) return false;

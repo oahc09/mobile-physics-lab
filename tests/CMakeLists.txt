@@ -230,3 +230,4 @@ if(Python3_FOUND)
         COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_SOURCE_DIR}/scripts -p test_review_sheet.py -v
     )
 endif()
+add_mphys_test(test_leaf_simd_film    test_leaf_simd_film.cpp)
