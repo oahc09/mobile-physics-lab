@@ -71,6 +71,7 @@ add_library(mphys STATIC
     src/water_balloon.cpp
     src/tessendorf_sea.cpp
     src/thin_shell_mesh.cpp
+    src/dual_res_gas.cpp
     src/bingham_contact.cpp
     src/broadphase.cpp
     src/scheduling.cpp
@@ -127,6 +128,7 @@ if(NOT MSVC)
     set_source_files_properties(src/mobile_perf.cpp src/falling_leaf.cpp src/banded_xpbd.cpp src/fiber_drag.cpp src/pbmpm2d.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 set_source_files_properties(src/boundary_fallback_simd.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
     set_source_files_properties(src/bvh4.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    set_source_files_properties(src/dual_res_gas.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 # Headless theory verification & benchmark runner

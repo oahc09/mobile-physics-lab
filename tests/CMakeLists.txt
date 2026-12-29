@@ -245,3 +245,9 @@ add_mphys_test(test_bvh4 test_bvh4.cpp)
 if(NOT MSVC)
     set_source_files_properties(test_bvh4.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
+
+# F1 dual-resolution 3D Eulerian fire / smoke solver
+add_mphys_test(test_dual_res_gas test_dual_res_gas.cpp)
+if(NOT MSVC)
+    set_source_files_properties(test_dual_res_gas.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()

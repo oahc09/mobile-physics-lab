@@ -1,0 +1,186 @@
+// F1 PoC: sources, curl and vorticity confinement.
+// Ported from lejrimostfa/force-field-vfx-threejs (MIT), src/gas/sources.js and src/gas/forces.js.
+//
+// MIT License
+//
+// Copyright (c) 2026 lejrimostfa
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+//
+// Modes (push constant):
+//   0 gasSources: gas[1] -> gas[0]        beam, combustion, deceleration cooling -> soot, dust, shield, sponge
+//   1 velSources: vel[1] -> vel[0]        jet, buoyancy, drag, wind push, shield skin, expansion
+//   2 curl:       vel[0] -> curl
+//   3 confine:    vel[0], curl -> vel[1]  vorticity confinement + viscosity
+// The CPU reference additionally stirs the velocity with the baked flow texture (turbulence); omitted here.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "gas_common.glsl"
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+layout(std430, set = 0, binding = 1) buffer Gas0 { vec4 gas0[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Gas1 { vec4 gas1[]; };
+layout(std430, set = 0, binding = 3) buffer Vel0 { vec4 vel0[]; };
+layout(std430, set = 0, binding = 4) buffer Vel1 { vec4 vel1[]; };
+layout(std430, set = 0, binding = 5) buffer Curl { vec4 curlField[]; };
+
+layout(push_constant) uniform Pass { int mode; } pass;
+
+vec3 sampleVel0(vec3 uvw) {
+    vec3 c = uvw * vec3(pc.velRes.xyz) - 0.5;
+    ivec3 b = ivec3(floor(c));
+    vec3 t = c - floor(c);
+    vec3 r = vec3(0.0);
+    for (int k = 0; k < 8; ++k) {
+        ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        vec3 wgt = mix(1.0 - t, t, vec3(o));
+        r += vel0[velIndex(clampCell(b + o, pc.velRes.xyz))].xyz * (wgt.x * wgt.y * wgt.z);
+    }
+    return r;
+}
+
+vec4 sampleGas0(vec3 uvw) {
+    vec3 c = uvw * vec3(pc.gasRes.xyz) - 0.5;
+    ivec3 b = ivec3(floor(c));
+    vec3 t = c - floor(c);
+    vec4 r = vec4(0.0);
+    for (int k = 0; k < 8; ++k) {
+        ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        vec3 wgt = mix(1.0 - t, t, vec3(o));
+        r += gas0[gasIndex(clampCell(b + o, pc.gasRes.xyz))] * (wgt.x * wgt.y * wgt.z);
+    }
+    return r;
+}
+
+vec4 velAt(ivec3 c, ivec3 d) { return vel0[velIndex(clampCell(c + d, pc.velRes.xyz))]; }
+float curlLenAt(ivec3 c, ivec3 d) { return curlField[velIndex(clampCell(c + d, pc.velRes.xyz))].w; }
+
+float spongeAt(vec3 uvw) {
+    float edge = min(min(uvw.x, 1.0 - uvw.x), min(uvw.z, min((1.0 - uvw.z) * 0.45, 1.0 - uvw.y)));
+    return smootherstepRange(0.0, 0.09, edge);
+}
+
+void gasSources(ivec3 c) {
+    vec3 uvw = cellUvw(c, pc.gasRes.xyz);
+    vec3 w = uvwToWorld(uvw);
+    vec4 g = gas1[gasIndex(c)];
+    float T = g.x, soot = g.y, dust = g.z, fuel = g.w;
+    float dt = pc.timeDt.y;
+
+    // Simplified beam core (the CPU reference adds noise wobble and a licking radius).
+    vec3 ab = pc.beam1.xyz - pc.beam0.xyz;
+    float t = clamp(dot(w - pc.beam0.xyz, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+    float radius = mix(pc.beam1.w, pc.cooling.w, t);
+    float core = (1.0 - smootherstepRange(radius * 0.3, radius, length(w - (pc.beam0.xyz + ab * t)))) * pc.timeDt.w;
+    fuel = max(fuel, core * smootherstepRange(0.55, 0.9, t));
+    T = max(T, core * 0.8 + smootherstepRange(0.65, 1.0, core) * 1.25);
+
+    float burn = min(fuel, pc.combustion.x * dt * smootherstepRange(0.1, 0.28, T));
+    fuel -= burn;
+    T += burn * pc.combustion.y;
+
+    // Slow gas cools faster; the lost heat becomes soot.
+    vec3 wind = normalize(vec3(ab.x, 0.0, ab.z)) * pc.forces.w;
+    vec3 air = sampleVel0(uvw) - wind;
+    float slow = 1.0 - smootherstepRange(5.0, 16.0, length(air));
+    float before = T;
+    T = max(T * exp(-pc.cooling.x * (slow * 1.2 + 1.0) * dt) - T * T * T * T * dt * 0.4, 0.0);
+    soot += (before - T) * pc.combustion.z * slow * (1.0 - smootherstepRange(0.35, 0.95, T));
+    soot *= exp(-pc.cooling.y * dt);
+    float clearing = smootherstepRange(0.15, 0.9, w.y) * 7.0;
+    dust *= exp(-(pc.cooling.z + clearing) * dt);
+
+    float d = length(w - pc.shield.xyz);
+    float keep = smootherstepRange(pc.shield.w - 0.12, pc.shield.w + 0.12, d) * spongeAt(uvw);
+    gas0[gasIndex(c)] = vec4(min(vec3(T, soot, dust) * keep, vec3(4.0)), min(fuel * keep, 1.0));
+}
+
+void velSources(ivec3 c) {
+    vec3 uvw = cellUvw(c, pc.velRes.xyz);
+    vec3 w = uvwToWorld(uvw);
+    vec3 u = vel1[velIndex(c)].xyz;
+    vec4 gs = sampleGas0(uvw);
+    float dt = pc.timeDt.y;
+    vec3 ab = pc.beam1.xyz - pc.beam0.xyz;
+    float t = clamp(dot(w - pc.beam0.xyz, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+    float radius = mix(pc.beam1.w, pc.cooling.w, t);
+    float core = (1.0 - smootherstepRange(radius * 0.3, radius, length(w - (pc.beam0.xyz + ab * t)))) * pc.timeDt.w;
+    vec3 dir = normalize(ab);
+    u = mix(u, dir * pc.beam0.w, core * 0.92);
+    u.y += (pc.forces.x * gs.x - pc.forces.y * gs.y) * dt;
+    vec3 ahead = normalize(vec3(ab.x, 0.0, ab.z));
+    vec3 wind = ahead * pc.forces.w;
+    u = mix(wind, u, exp(-pc.forces.z * dt));
+    float lag = max(pc.forces.w - dot(u, ahead), 0.0);
+    u += ahead * lag * (1.0 - exp(-pc.forces2.x * dt));
+
+    vec3 toC = w - pc.shield.xyz;
+    float d = length(toC);
+    vec3 n = toC / max(d, 0.001);
+    float skin = 1.0 - smootherstepRange(pc.shield.w, pc.shield.w + 0.5, d);
+    u -= n * min(dot(u, n), 0.0) * skin;
+    u -= n * skin * pc.forces3.y * dt;
+    u = mix(wind, u, spongeAt(uvw) * 0.15 + 0.85);
+    float keep = smootherstepRange(pc.shield.w - 0.12, pc.shield.w + 0.12, d);
+    float burn = min(dt > 0.0 ? gs.w / dt : 0.0, pc.combustion.x * smootherstepRange(0.1, 0.28, gs.x));
+    float h = pc.worldSize.x / float(pc.velRes.x);
+    float vmax = (h / 2.0) * 6.0 * 60.0;
+    float speed = max(length(u), 0.001);
+    vel0[velIndex(c)] = vec4(u * (min(speed, vmax) / speed) * keep, burn * pc.combustion.w * keep);
+}
+
+void curlPass(ivec3 c) {
+    float h = pc.worldSize.x / float(pc.velRes.x);
+    vec4 x0 = velAt(c, ivec3(-1, 0, 0)), x1 = velAt(c, ivec3(1, 0, 0));
+    vec4 y0 = velAt(c, ivec3(0, -1, 0)), y1 = velAt(c, ivec3(0, 1, 0));
+    vec4 z0 = velAt(c, ivec3(0, 0, -1)), z1 = velAt(c, ivec3(0, 0, 1));
+    vec3 w = vec3(y1.z - y0.z - (z1.y - z0.y), z1.x - z0.x - (x1.z - x0.z), x1.y - x0.y - (y1.x - y0.x)) / (2.0 * h);
+    curlField[velIndex(c)] = vec4(w, length(w));
+}
+
+void confinePass(ivec3 c) {
+    float h = pc.worldSize.x / float(pc.velRes.x);
+    vec4 wv = curlField[velIndex(c)];
+    vec3 grad = vec3(curlLenAt(c, ivec3(1, 0, 0)) - curlLenAt(c, ivec3(-1, 0, 0)),
+                     curlLenAt(c, ivec3(0, 1, 0)) - curlLenAt(c, ivec3(0, -1, 0)),
+                     curlLenAt(c, ivec3(0, 0, 1)) - curlLenAt(c, ivec3(0, 0, -1)));
+    vec3 N = grad / max(length(grad), 0.0001);
+    vec3 force = cross(N, wv.xyz) * pc.forces2.y * h;
+    vec4 gs = sampleGas0(cellUvw(c, pc.velRes.xyz));
+    vec4 v = vel0[velIndex(c)];
+    vec3 avg = (velAt(c, ivec3(1, 0, 0)).xyz + velAt(c, ivec3(-1, 0, 0)).xyz + velAt(c, ivec3(0, 1, 0)).xyz +
+                velAt(c, ivec3(0, -1, 0)).xyz + velAt(c, ivec3(0, 0, 1)).xyz + velAt(c, ivec3(0, 0, -1)).xyz) / 6.0;
+    float nu = pc.forces2.w * (gs.x * 2.0 + 1.0);
+    float blend = clamp(nu * pc.timeDt.y * 6.0 / (h * h), 0.0, 0.8);
+    vel1[velIndex(c)] = vec4(mix(v.xyz, avg, blend) + force * pc.timeDt.y, v.w);
+}
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (pass.mode == 0) {
+        if (any(greaterThanEqual(c, pc.gasRes.xyz))) return;
+        gasSources(c);
+        return;
+    }
+    if (any(greaterThanEqual(c, pc.velRes.xyz))) return;
+    if (pass.mode == 1) velSources(c);
+    else if (pass.mode == 2) curlPass(c);
+    else confinePass(c);
+}
