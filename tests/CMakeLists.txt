@@ -240,3 +240,8 @@ add_mphys_test(test_leaf_simd_film    test_leaf_simd_film.cpp)
 
 # S16 Tessendorf choppy waves + Jacobian spray seeds, cloth thin-shell rim
 add_mphys_test(test_sea_thinshell test_sea_thinshell.cpp)
+# S14: 4-wide parallel BVH4, zero-alloc refit and exact ray-capsule
+add_mphys_test(test_bvh4 test_bvh4.cpp)
+if(NOT MSVC)
+    set_source_files_properties(test_bvh4.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
