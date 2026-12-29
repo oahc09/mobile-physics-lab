@@ -237,3 +237,6 @@ if(Python3_FOUND)
     )
 endif()
 add_mphys_test(test_leaf_simd_film    test_leaf_simd_film.cpp)
+
+# S16 Tessendorf choppy waves + Jacobian spray seeds, cloth thin-shell rim
+add_mphys_test(test_sea_thinshell test_sea_thinshell.cpp)

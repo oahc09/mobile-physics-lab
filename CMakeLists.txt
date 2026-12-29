@@ -68,6 +68,8 @@ add_library(mphys STATIC
     src/heightfield_ccd.cpp
     src/water_caustics.cpp
     src/water_balloon.cpp
+    src/tessendorf_sea.cpp
+    src/thin_shell_mesh.cpp
     src/bingham_contact.cpp
     src/broadphase.cpp
     src/scheduling.cpp
