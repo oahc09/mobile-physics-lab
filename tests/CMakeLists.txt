@@ -195,6 +195,8 @@ add_mphys_test(test_det_simd test_det_simd.cpp)
 if(NOT MSVC)
     set_source_files_properties(test_det_simd.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
+# S11 Bingham yield-stress stick-slip solver and terrain-bent SDF
+add_mphys_test(test_bingham_contact test_bingham_contact.cpp)
 
 # S7: Fixed-scene kernel benchmark (0 steady-state allocs, 1T/2T/4T bit-exact determinism, CLI NDJSON)
 add_executable(test_kernel_bench test_kernel_bench.cpp)
