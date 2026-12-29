@@ -3,7 +3,7 @@
 // Dynamic heightfield (water / terrain) exact ray intersection and high-speed particle CCD.
 //
 // Ported from symplect3d (https://github.com/tuzuminami/symplect3d), src/heightmap.rs,
-// commit 7164c3e.
+// commit 7164c3e; S17 coarse-level leap and far-edge fix from PR #126 (32d26ae / c70ea1f9).
 // MIT License
 //
 // Copyright (c) 2026 tuzumi minami
@@ -32,6 +32,13 @@
 // bilinear cell for the crossing (split at the parabola vertex, stable Citardauq roots,
 // "above" state carried across cell seams).
 //
+// S17: on larger maps the maxima continue over 32x32, 64x64 and so on, up to half of the
+// shorter side and at most MAX_COARSE = 8 levels. Where the ray stays above a 16x16 block
+// all the way to its far side, leap() climbs to the largest coarse block that leaves the
+// walk in the same state, so a ray over low ground jumps many 16x16 blocks at once and
+// every hit keeps its bits. A "below" cache skips re-reading a bound the ray already
+// reached without rising, and a "failed" cache skips coarse blocks already rejected.
+//
 // Sample (i, j) lies at origin + cell * (i, j), x from i and z from j. The map covers
 // cell * (nx - 1) by cell * (nz - 1). There is no surface outside that rectangle: rays
 // pass, and neither the sides nor the underside are walls.
@@ -54,6 +61,7 @@ struct HeightfieldQueryStats {
     std::uint32_t boundReads = 0;      // block-maximum reads
     std::uint32_t heightReads = 0;     // height samples read (4 per visited cell)
     std::uint32_t steps = 0;           // DDA iterations
+    std::uint32_t coarseLeaps = 0;     // S17: jumps over a coarse block (> 16 cells)
     std::uint32_t memoryReads() const { return boundReads + heightReads; }
 };
 
@@ -73,7 +81,7 @@ class HeightfieldCCD {
 public:
     HeightfieldCCD() = default;
 
-    // Allocates the height array and both pyramid levels once. Returns false (and leaves
+    // Allocates the height array, both pyramid levels and the coarse levels once. Returns false (and leaves
     // the object empty) for invalid input: fewer than 2 samples per axis, more than 2^26
     // samples, cell outside [1e-4, 1e4], origin or heights beyond 1e6, non-finite values.
     bool initialize(double originX, double originZ, double cell, int nx, int nz, const float* heights);
@@ -109,7 +117,8 @@ public:
         refreshMaxima();
         return true;
     }
-    // Rebuilds both pyramid levels, the global min/max and the max slope from heights_.
+    // Rebuilds both pyramid levels, the coarse levels, the global min/max and the max slope
+    // from heights_. No allocation once initialize() has sized the levels.
     void refreshMaxima();
     // Direct access for callers that write heights themselves, then call refreshMaxima().
     // The caller must keep every value finite and within 1e6.
@@ -129,7 +138,21 @@ public:
     float maxSlope() const { return maxSlope_; }
 
     std::size_t heightBytes() const { return heights_.size() * sizeof(float); }
-    std::size_t auxiliaryBytes() const { return (level1_.size() + level2_.size()) * sizeof(float); }
+    std::size_t auxiliaryBytes() const {
+        std::size_t n = level1_.size() + level2_.size();
+        for (const auto& c : coarse_) n += c.size();
+        return n * sizeof(float);
+    }
+    // S17: number of coarse levels above the 16x16 super-blocks (0..kMaxCoarse).
+    int coarseLevels() const { return static_cast<int>(coarse_.size()); }
+    std::size_t coarseBlocks(int level) const {
+        return level >= 0 && level < coarseLevels() ? coarse_[static_cast<std::size_t>(level)].size() : 0;
+    }
+    static constexpr int kMaxCoarse = 8;
+    // S17 verification / benchmark switch. false walks only the 16x16 and 4x4 bounds (the
+    // S4 traversal); results are bit-identical either way. Default true.
+    void setCoarseLeapEnabled(bool enabled) { leapEnabled_ = enabled; }
+    bool coarseLeapEnabled() const { return leapEnabled_; }
     std::size_t level1Blocks() const { return level1_.size(); } // 4x4 blocks
     std::size_t level2Blocks() const { return level2_.size(); } // 16x16 super-blocks
 
@@ -188,6 +211,10 @@ private:
     void clear();
     bool crossing(const Vec3& origin, const Vec3& dir, double tMin, double tMax, double yShift,
                   double& tHit, int& hitI, int& hitJ, HeightfieldQueryStats* stats) const;
+    // S17: 0 = go on with the walk, 1 = landed at (t, i, j), 2 = left the map or the range.
+    int leap(double u0, double v0, double du, double dv, double y0, double dy, double end, double t,
+             int i, int j, std::size_t* failed, double& outT, int& outI, int& outJ,
+             HeightfieldQueryStats& st) const;
     void locate(double x, double z, int& i, int& j, double& fx, double& fz) const;
     bool insideXZ(double x, double z) const;
 
@@ -197,6 +224,10 @@ private:
     std::vector<float> level1_; // max over each 4x4 block of cells, far edges included
     std::vector<float> level2_; // max over each 16x16 super-block
     int l1Cols_ = 0, l2Cols_ = 0;
+    std::vector<std::vector<float>> coarse_; // S17: maxima of 32, 64, ... cell blocks
+    std::vector<int> coarseCols_;
+    std::vector<int> coarseSize_;            // cells along an edge of each coarse level
+    bool leapEnabled_ = true;
     float low_ = 0.0f, high_ = 0.0f;
     float maxSlope_ = 0.0f;
 };

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <vector>
@@ -652,6 +653,324 @@ int main() {
         Vec3 a{20.3, 5, 20.2}, b{20.3, -5, 20.2};
         bool c0 = sea.segmentCCD(a, b, 0.0f, h0), c1 = sea.segmentCCD(a, b, 0.5f, h1);
         check("radius makes contact earlier", c0 && c1 && h1.t < h0.t, "t0=" + fmt(h0.t) + " t1=" + fmt(h1.t));
+    }
+
+
+    // ---- S17: far-boundary vertical rays (PR #126) ----
+    {
+        auto down = [](const HeightfieldCCD& m, double x, double z, HeightfieldHit& h) {
+            return m.raycast(Vec3{x, 1.0, z}, Vec3{0, -1, 0}, 0.0f, 10.0f, h);
+        };
+        HeightfieldHit h;
+        // Reference case: 0.3f / 0.1f = 3.0000000745 cells in double, past the last of 3.
+        HeightfieldCCD fx, fz;
+        fx.initialize(0, 0, double(0.1f), 4, 2, [](double, double) { return 0.0f; });
+        fz.initialize(0, 0, double(0.1f), 2, 4, [](double, double) { return 0.0f; });
+        bool a = down(fx, double(0.3f), 0.05, h) && h.t == 1.0f;
+        bool b = down(fz, 0.05, double(0.3f), h) && h.t == 1.0f;
+        check("S17 far edge: vertical ray on x = 0.3f (cell 0.1) hits", a);
+        check("S17 far edge: vertical ray on z = 0.3f (cell 0.1) hits", b);
+        check("S17 far edge: just past the edge still misses",
+              !down(fx, double(0.3001f), 0.05, h) && !down(fz, 0.05, double(0.3001f), h));
+
+        int cases = 0, missScalar = 0, missBatch = 0, mismatchBatch = 0, falseHit = 0, axisMiss = 0;
+        const double origins[] = {0.0, -4.0, 0.7, 1000.3, -250.25};
+        const double cells[] = {0.0137, 0.1, 0.3, 0.25, 0.7};
+        for (double origin : origins) {
+            for (double cell : cells) {
+                for (int n = 2; n < 40; ++n) {
+                    HeightfieldCCD m;
+                    m.initialize(origin, origin, cell, n, n, [](double, double) { return 0.25f; });
+                    const double inside = origin + 0.5 * cell;
+                    // The far edge as f32 arithmetic puts it, and as double arithmetic puts it.
+                    const float edgeF = static_cast<float>(origin) + static_cast<float>(n - 1) * static_cast<float>(cell);
+                    const double edgeD = origin + double(n - 1) * cell;
+                    const double edges[2] = {double(edgeF), edgeD};
+                    for (double e : edges) {
+                        ++cases;
+                        HeightfieldHit hx, hz, hc;
+                        bool okx = down(m, e, inside, hx) && std::fabs(hx.t - (1.0f - 0.25f)) < 1e-6f;
+                        bool okz = down(m, inside, e, hz) && std::fabs(hz.t - 0.75f) < 1e-6f;
+                        bool okc = down(m, e, e, hc) && std::fabs(hc.t - 0.75f) < 1e-6f;
+                        // Straight up from below the flat surface never crosses from above.
+                        bool up = m.raycast(Vec3{e, -1.0, e}, Vec3{0, 1, 0}, 0.0f, 10.0f, h);
+                        if (!okx || !okz || !okc || up) ++missScalar;
+                        // Axis-aligned but not vertical: dx == 0 with dz != 0, and dz == 0 with dx != 0.
+                        HeightfieldHit ha, hb;
+                        bool oka = m.raycast(Vec3{e, 1.0, inside - 0.25 * cell}, Vec3{0, -1, 1e-3 * cell}, 0.0f, 10.0f, ha);
+                        bool okb = m.raycast(Vec3{inside - 0.25 * cell, 1.0, e}, Vec3{1e-3 * cell, -1, 0}, 0.0f, 10.0f, hb);
+                        if (!oka || !okb) ++axisMiss;
+                        // S10 batch path must agree bit for bit.
+                        Vec3 os[4] = {Vec3{e, 1.0, inside}, Vec3{inside, 1.0, e}, Vec3{e, 1.0, e}, Vec3{e, 1.0, inside}};
+                        Vec3 ds[4] = {Vec3{0, -1, 0}, Vec3{0, -1, 0}, Vec3{0, -1, 0}, Vec3{0, -1, 0}};
+                        HeightfieldHit bh[4], sh[4];
+                        std::uint8_t flags[4] = {0, 0, 0, 0};
+                        m.queryBatch4(os, ds, 0.0f, 10.0f, bh);
+                        m.queryBatchRays(os, ds, 4, 0.0f, 10.0f, sh, flags);
+                        for (int l = 0; l < 4; ++l) {
+                            HeightfieldHit ref;
+                            bool hr = m.raycast(os[l], ds[l], 0.0f, 10.0f, ref);
+                            if (!hr) ++missBatch;
+                            auto same = [](const HeightfieldHit& p, const HeightfieldHit& q) {
+                                return std::memcmp(&p.t, &q.t, sizeof(float)) == 0 && p.ix == q.ix && p.iz == q.iz &&
+                                       std::memcmp(&p.normal.y, &q.normal.y, sizeof(double)) == 0;
+                            };
+                            if (!hr || !same(bh[l], ref) || !same(sh[l], ref) || flags[l] != 1) ++mismatchBatch;
+                        }
+                        // Particle CCD straight down onto the far edge.
+                        HeightfieldHit ch;
+                        if (!m.segmentCCD(Vec3{e, 1.0, e}, Vec3{e, -1.0, e}, 0.0f, ch)) ++missScalar;
+                    }
+                    // Beyond the farther of the two edges: no surface.
+                    const double far = std::max(double(edgeF), edgeD);
+                    const double out = far + 1e-3 * cell; // clearly past both edges
+                    if (down(m, out, inside, h) || down(m, inside, out, h) || down(m, out, out, h)) ++falseHit;
+                }
+            }
+        }
+        check("S17 far edge: vertical / corner rays hit on f32 and f64 edges", missScalar == 0,
+              "cases=" + std::to_string(cases) + " miss=" + std::to_string(missScalar));
+        check("S17 far edge: axis-aligned (dx==0 or dz==0) rays on the far edge hit", axisMiss == 0,
+              "miss=" + std::to_string(axisMiss));
+        check("S17 far edge: queryBatch4 / queryBatchRays bit-identical to scalar and hit",
+              mismatchBatch == 0 && missBatch == 0, "mismatch=" + std::to_string(mismatchBatch));
+        check("S17 far edge: rays beyond the far edge still miss", falseHit == 0, "falseHits=" + std::to_string(falseHit));
+    }
+
+    // ---- S17: 8-level coarse pyramid leap is bit-identical to the 2-level walk ----
+    {
+        auto towers = [](double x, double z) {
+            int i = static_cast<int>(std::floor(x / 4.0)), j = static_cast<int>(std::floor(z / 4.0));
+            int a = ((i * 7 + j * 13) % 97 + 97) % 97;
+            return a == 0 ? 9.0f : 0.05f * static_cast<float>(((i + j) % 5 + 5) % 5);
+        };
+        auto bitsEq = [](float p, float q) { return std::memcmp(&p, &q, sizeof(float)) == 0; };
+        auto sameHit = [&](bool ha, const HeightfieldHit& a, bool hb, const HeightfieldHit& b) {
+            if (ha != hb) return false;
+            if (!ha) return true;
+            return bitsEq(a.t, b.t) && bitsEq(a.distance, b.distance) && a.ix == b.ix && a.iz == b.iz &&
+                   a.startedOverlapping == b.startedOverlapping &&
+                   std::memcmp(&a.position, &b.position, sizeof(Vec3)) == 0 &&
+                   std::memcmp(&a.normal, &b.normal, sizeof(Vec3)) == 0 &&
+                   std::memcmp(&a.surfacePoint, &b.surfacePoint, sizeof(Vec3)) == 0;
+        };
+        struct Spec { int nx, nz; double cell, ox, oz; int kind; };
+        const Spec specs[] = {{64, 64, 0.5, 0.0, 0.0, 0},     {256, 256, 0.25, -10.0, 3.0, 0},
+                              {512, 512, 0.2, 5.0, -5.0, 0},  {512, 300, 0.37, -3.0, -7.0, 1},
+                              {1024, 1024, 0.1, 0.0, 0.0, 0}, {700, 900, 0.1, -30.0, -41.0, 1}};
+        for (const Spec& sp : specs) {
+            HeightfieldCCD m;
+            m.initialize(sp.ox, sp.oz, sp.cell, sp.nx, sp.nz, [&](double x, double z) {
+                if (sp.kind == 1) return towers(x, z);
+                return static_cast<float>(0.8 * std::sin(0.11 * x) + 0.5 * std::cos(0.07 * z) + 0.2 * std::sin(0.9 * x + 0.4 * z));
+            });
+            const double ex = sp.cell * (sp.nx - 1), ez = sp.cell * (sp.nz - 1);
+            std::uint64_t s = 0x1234567u + static_cast<std::uint64_t>(sp.nx);
+            auto rnd = [&]() {
+                s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+                return double(s >> 11) / 9007199254740992.0;
+            };
+            long long rays = 0, diff = 0, hits = 0, leaps = 0, ccdDiff = 0, batchDiff = 0;
+            const int count = 30000;
+            for (int k = 0; k < count; ++k) {
+                double x = sp.ox + (rnd() * 1.3 - 0.15) * ex;
+                double z = sp.oz + (rnd() * 1.3 - 0.15) * ez;
+                Vec3 o{x, -1.0 + 14.0 * rnd(), z};
+                double slope = (k % 4 == 0) ? 0.0 : -0.05 * rnd();
+                double tx, tz;
+                switch (k % 8) {
+                    case 0: tx = 1; tz = 1; break;                 // diagonal
+                    case 1: tx = -1; tz = 0; break;                // axis aligned
+                    case 2: tx = 0; tz = 0; slope = -1; break;     // vertical
+                    case 3: tx = 0; tz = 1; break;                 // dz only
+                    case 4: tx = 1; tz = 0; slope = -1e-4 * rnd(); break; // grazing
+                    case 5: x = sp.ox + sp.cell * std::floor(rnd() * sp.nx); o.x = x; tx = rnd() - 0.5; tz = rnd() - 0.5; break; // seam
+                    case 6: slope = 0.3 * rnd(); tx = rnd() - 0.5; tz = rnd() - 0.5; break; // rising
+                    default: tx = rnd() - 0.5; tz = rnd() - 0.5; break;
+                }
+                if (k % 9 == 0) { // snap onto the far edge
+                    if (k % 2) o.x = sp.ox + ex; else o.z = sp.oz + ez;
+                    tx = 0; tz = 0; slope = -1;
+                }
+                Vec3 d{tx, slope * std::sqrt(tx * tx + tz * tz), tz};
+                if (d.x == 0 && d.y == 0 && d.z == 0) d.y = -1;
+                float tMax = (k % 6 == 0) ? static_cast<float>(rnd() * 20.0) : std::numeric_limits<float>::infinity();
+                HeightfieldHit a, b;
+                HeightfieldQueryStats sb;
+                m.setCoarseLeapEnabled(false);
+                bool ha = m.raycast(o, d, 0.0f, tMax, a);
+                m.setCoarseLeapEnabled(true);
+                bool hb = m.raycast(o, d, 0.0f, tMax, b, &sb);
+                ++rays;
+                hits += hb;
+                leaps += sb.coarseLeaps;
+                if (!sameHit(ha, a, hb, b)) ++diff;
+
+                Vec3 p1 = o + d * (0.5 + 4.0 * rnd());
+                float radius = (k % 3 == 0) ? 0.0f : 0.05f;
+                HeightfieldHit c1, c2;
+                m.setCoarseLeapEnabled(false);
+                bool s1 = m.segmentCCD(o, p1, radius, c1);
+                m.setCoarseLeapEnabled(true);
+                bool s2 = m.segmentCCD(o, p1, radius, c2);
+                if (!sameHit(s1, c1, s2, c2)) ++ccdDiff;
+
+                if (k % 4 == 0) {
+                    Vec3 os[4], ds[4];
+                    for (int l = 0; l < 4; ++l) { os[l] = o + Vec3{0.13 * l, 0.01 * l, -0.07 * l}; ds[l] = d; }
+                    HeightfieldHit b4[4];
+                    m.queryBatch4(os, ds, 0.0f, tMax, b4);
+                    for (int l = 0; l < 4; ++l) {
+                        HeightfieldHit ref;
+                        bool hr = m.raycast(os[l], ds[l], 0.0f, tMax, ref);
+                        bool hb4 = std::memcmp(&b4[l].t, &ref.t, sizeof(float)) == 0 && b4[l].ix == ref.ix && b4[l].iz == ref.iz;
+                        if (hr ? !hb4 : (b4[l].t != 0.0f)) ++batchDiff;
+                    }
+                }
+            }
+            std::string tag = std::to_string(sp.nx) + "x" + std::to_string(sp.nz) + (sp.kind ? " towers" : " waves");
+            check(("S17 leap bit-identical to 2-level walk: " + tag).c_str(), diff == 0 && ccdDiff == 0 && hits > 0,
+                  "rays=" + std::to_string(rays) + " hits=" + std::to_string(hits) + " rayDiff=" + std::to_string(diff) +
+                      " ccdDiff=" + std::to_string(ccdDiff) + " leaps=" + std::to_string(leaps) +
+                      " coarseLevels=" + std::to_string(m.coarseLevels()));
+            check(("S17 queryBatch4 bit-identical with leap: " + tag).c_str(), batchDiff == 0,
+                  "batchDiff=" + std::to_string(batchDiff));
+            if (std::min(sp.nx, sp.nz) >= 256)
+                check(("S17 coarse levels actually used: " + tag).c_str(), leaps > 0 && m.coarseLevels() > 0,
+                      "leaps=" + std::to_string(leaps));
+        }
+        // Level count: doubling from 32 while size <= min(cells) / 2, capped at 8.
+        HeightfieldCCD big;
+        big.initialize(0, 0, 1.0, 4097, 4097, [](double, double) { return 0.0f; });
+        HeightfieldCCD small;
+        small.initialize(0, 0, 1.0, 64, 64, [](double, double) { return 0.0f; });
+        check("S17 coarse level count (4096 cells -> 7 levels, 63 cells -> 0)",
+              big.coarseLevels() == 7 && small.coarseLevels() == 0,
+              "big=" + std::to_string(big.coarseLevels()) + " small=" + std::to_string(small.coarseLevels()));
+
+        // Dynamic rebuild of all levels: no allocation, and maxima follow the heights.
+        HeightfieldCCD dyn;
+        dyn.initialize(0, 0, 0.5, 512, 512, [](double, double) { return 0.0f; });
+        std::vector<float> nh(512 * 512, 0.0f);
+        nh[300 * 512 + 300] = 5.0f;
+        long long allocs = -1;
+        mphys_alloc::begin();
+        bool upd = dyn.updateHeights(nh.data(), nh.size());
+        for (int f = 0; f < 20; ++f) {
+            dyn.refreshMaxima();
+            HeightfieldHit h;
+            dyn.raycast(Vec3{1.0, 3.0, 1.0}, Vec3{1, -0.01, 0.3}, 0.0f, 1e9f, h);
+        }
+        mphys_alloc::end();
+        allocs = mphys_alloc::count.load();
+        HeightfieldHit h;
+        bool peak = dyn.raycast(Vec3{150.0, 20.0, 150.0}, Vec3{0, -1, 0}, 0.0f, 100.0f, h) && std::fabs(h.t - 15.0) < 1e-4;
+        if (mphys_alloc::kAvailable)
+            check("S17 dynamic rebuild of coarse levels: zero heap allocations", allocs == 0, "allocs=" + std::to_string(allocs));
+        check("S17 coarse maxima follow dynamic updates", upd && peak, peak ? "t=" + fmt(h.t) : "miss");
+    }
+
+    // ---- S17: 2-level vs up-to-8-level leap, PC x86_64 ----
+    {
+        auto towers = [](double x, double z) {
+            int i = static_cast<int>(std::floor(x / 4.0)), j = static_cast<int>(std::floor(z / 4.0));
+            int a = ((i * 7 + j * 13) % 97 + 97) % 97;
+            return a == 0 ? 9.0f : 0.05f * static_cast<float>(((i + j) % 5 + 5) % 5);
+        };
+        for (int N : {256, 512}) {
+            for (int scene = 0; scene < 2; ++scene) {
+                HeightfieldCCD m;
+                m.initialize(0, 0, 0.5, N, N, [&](double x, double z) {
+                    if (scene == 0) return towers(x, z);
+                    return static_cast<float>(0.8 * std::sin(2 * 3.14159265358979323846 * (0.3 * x - z) / 12.0 + 0.75) +
+                                              0.3 * std::sin(0.9 * x + 0.4 * z));
+                });
+                const double ext = 0.5 * (N - 1);
+                std::vector<Vec3> os, ds;
+                std::uint64_t s = 99;
+                auto rnd = [&]() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return double(s >> 11) / 9007199254740992.0; };
+                for (int k = 0; k < 20000; ++k) {
+                    Vec3 o{rnd() * ext, 0.0, rnd() * ext};
+                    double yaw = rnd() * 2 * 3.14159265358979323846;
+                    double pitch = -0.02 - 0.25 * rnd() * rnd(); // camera-like, slightly downward
+                    o.y = m.sampleHeight(o.x, o.z) + 1.5 + 3.0 * rnd();
+                    ds.push_back(Vec3{std::cos(yaw) * std::cos(pitch), std::sin(pitch), std::sin(yaw) * std::cos(pitch)});
+                    os.push_back(o);
+                }
+                double reads[2] = {0, 0}, steps[2] = {0, 0}, cells[2] = {0, 0}, best[2] = {1e300, 1e300};
+                long long hits[2] = {0, 0}, leaps = 0;
+                for (int mode = 0; mode < 2; ++mode) {
+                    m.setCoarseLeapEnabled(mode == 1);
+                    for (int rep = 0; rep < 5; ++rep) {
+                        HeightfieldQueryStats total;
+                        long long hc = 0;
+                        auto t0 = Clock::now();
+                        for (std::size_t k = 0; k < os.size(); ++k) {
+                            HeightfieldHit h;
+                            HeightfieldQueryStats st;
+                            if (m.raycast(os[k], ds[k], 0.0f, 1e9f, h, &st)) ++hc;
+                                                        reads[mode] += rep == 0 ? st.memoryReads() : 0;
+                            steps[mode] += rep == 0 ? st.steps : 0;
+                            cells[mode] += rep == 0 ? st.cellsVisited : 0;
+                            leaps += (rep == 0 && mode == 1) ? st.coarseLeaps : 0;
+                        }
+                        best[mode] = std::min(best[mode], msSince(t0));
+                        hits[mode] = hc;
+                    }
+                }
+                m.setCoarseLeapEnabled(true);
+                const double n = double(os.size());
+                std::printf("  METRIC [PC x86_64 GCC Release] S17 %dx%d %s: coarseLevels=%d reads/ray 2-level %.2f -> leap %.2f (%.2fx), "
+                            "steps/ray %.2f -> %.2f, cells/ray %.2f -> %.2f, leaps/ray %.2f; time %.4f -> %.4f us/ray (%.2fx), hits %lld/%lld\n",
+                            N, N, scene == 0 ? "towers" : "sea", m.coarseLevels(), reads[0] / n, reads[1] / n,
+                            reads[1] > 0 ? reads[0] / reads[1] : 0.0, steps[0] / n, steps[1] / n, cells[0] / n, cells[1] / n,
+                            leaps / n, 1000.0 * best[0] / n, 1000.0 * best[1] / n, best[1] > 0 ? best[0] / best[1] : 0.0,
+                            hits[0], hits[1]);
+                check("S17 benchmark: same hit count with leap", hits[0] == hits[1]);
+            }
+            // Horizontal rays just above the low plain, the case the coarse levels target.
+            {
+                HeightfieldCCD low;
+                low.initialize(0, 0, 0.5, N, N, towers);
+                const double ext = 0.5 * (N - 1);
+                std::vector<Vec3> os, ds;
+                std::uint64_t s = 7;
+                auto rnd = [&]() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return double(s >> 11) / 9007199254740992.0; };
+                for (int k = 0; k < 20000; ++k) {
+                    double dir = (k % 2) ? 1.0 : -1.0;
+                    os.push_back(Vec3{dir > 0 ? 0.0 : ext, 0.3 + 0.5 * rnd(), rnd() * ext});
+                    ds.push_back(Vec3{dir, 0.0, 0.3 * (rnd() - 0.5)});
+                }
+                double reads[2] = {0, 0}, steps[2] = {0, 0}, best[2] = {1e300, 1e300};
+                long long hits[2] = {0, 0}, leaps = 0;
+                for (int mode = 0; mode < 2; ++mode) {
+                    low.setCoarseLeapEnabled(mode == 1);
+                    for (int rep = 0; rep < 5; ++rep) {
+                        long long hc = 0;
+                        auto t0 = Clock::now();
+                        for (std::size_t k = 0; k < os.size(); ++k) {
+                            HeightfieldHit h;
+                            HeightfieldQueryStats st;
+                            if (low.raycast(os[k], ds[k], 0.0f, 1e9f, h, &st)) ++hc;
+                            if (rep == 0) {
+                                reads[mode] += st.memoryReads();
+                                steps[mode] += st.steps;
+                                if (mode == 1) leaps += st.coarseLeaps;
+                            }
+                        }
+                        best[mode] = std::min(best[mode], msSince(t0));
+                        hits[mode] = hc;
+                    }
+                }
+                const double n = double(os.size());
+                std::printf("  METRIC [PC x86_64 GCC Release] S17 %dx%d low plain, horizontal rays: coarseLevels=%d reads/ray 2-level %.2f -> leap %.2f (%.2fx), "
+                            "steps/ray %.2f -> %.2f (%.2fx), leaps/ray %.2f; time %.4f -> %.4f us/ray (%.2fx), hits %lld/%lld\n",
+                            N, N, low.coarseLevels(), reads[0] / n, reads[1] / n, reads[1] > 0 ? reads[0] / reads[1] : 0.0,
+                            steps[0] / n, steps[1] / n, steps[1] > 0 ? steps[0] / steps[1] : 0.0, leaps / n,
+                            1000.0 * best[0] / n, 1000.0 * best[1] / n, best[1] > 0 ? best[0] / best[1] : 0.0, hits[0], hits[1]);
+                check("S17 benchmark: same hit count with leap (horizontal)", hits[0] == hits[1]);
+            }
+        }
     }
 
     std::printf("== %d / %d passed ==\n", gPass, gTotal);

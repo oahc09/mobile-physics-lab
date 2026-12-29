@@ -110,6 +110,9 @@ void HeightfieldCCD::clear() {
     heights_.clear();
     level1_.clear();
     level2_.clear();
+    coarse_.clear();
+    coarseCols_.clear();
+    coarseSize_.clear();
     nx_ = nz_ = 0;
     l1Cols_ = l2Cols_ = 0;
     low_ = high_ = maxSlope_ = 0.0f;
@@ -139,6 +142,19 @@ bool HeightfieldCCD::initialize(double originX, double originZ, double cell, int
     l2Cols_ = (cx + kBlock2 - 1) / kBlock2;
     level1_.assign(static_cast<std::size_t>(l1Cols_) * ((cz + kBlock1 - 1) / kBlock1), 0.0f);
     level2_.assign(static_cast<std::size_t>(l2Cols_) * ((cz + kBlock2 - 1) / kBlock2), 0.0f);
+    // S17: coarse levels of 32, 64, ... cells, while the block is at most half of the
+    // shorter side, at most kMaxCoarse of them. Sized once here.
+    coarse_.clear();
+    coarseCols_.clear();
+    coarseSize_.clear();
+    for (int size = 2 * kBlock2; size <= std::min(cx, cz) / 2 && static_cast<int>(coarse_.size()) < kMaxCoarse;
+         size *= 2) {
+        const int cols = (cx + size - 1) / size;
+        const int rows = (cz + size - 1) / size;
+        coarse_.emplace_back(static_cast<std::size_t>(cols) * static_cast<std::size_t>(rows), 0.0f);
+        coarseCols_.push_back(cols);
+        coarseSize_.push_back(size);
+    }
     refreshMaxima();
     return true;
 }
@@ -180,6 +196,27 @@ void HeightfieldCCD::refreshMaxima() {
     };
     fill(level1_, kBlock1, l1Cols_);
     fill(level2_, kBlock2, l2Cols_);
+    // S17: each coarse level is the maximum of 2x2 blocks of the level below.
+    for (std::size_t level = 0; level < coarse_.size(); ++level) {
+        const std::vector<float>& finer = level == 0 ? level2_ : coarse_[level - 1];
+        const int width = level == 0 ? l2Cols_ : coarseCols_[level - 1];
+        const int rows = static_cast<int>(finer.size()) / width;
+        const int cols = coarseCols_[level];
+        std::vector<float>& out = coarse_[level];
+        const int outRows = static_cast<int>(out.size()) / cols;
+        for (int bj = 0; bj < outRows; ++bj) {
+            for (int bi = 0; bi < cols; ++bi) {
+                float top = -std::numeric_limits<float>::max();
+                for (int y = 2 * bj; y < std::min(2 * bj + 2, rows); ++y) {
+                    for (int x = 2 * bi; x < std::min(2 * bi + 2, width); ++x) {
+                        const float h = finer[static_cast<std::size_t>(y) * width + x];
+                        top = h > top ? h : top;
+                    }
+                }
+                out[static_cast<std::size_t>(bj) * cols + bi] = top;
+            }
+        }
+    }
 
     // Max gradient of the bilinear patches: the squared gradient is convex in (u, v),
     // so its maximum over a cell is at a corner, i.e. one of the edge slopes.
@@ -282,19 +319,31 @@ bool HeightfieldCCD::crossing(const Vec3& origin, const Vec3& dir, double tMin, 
 
     // Grid units horizontally and metres vertically, in double.
     const double cell = cell_;
-    const double u0 = (origin.x - originX_) / cell;
-    const double v0 = (origin.z - originZ_) / cell;
+    double u0 = (origin.x - originX_) / cell;
+    double v0 = (origin.z - originZ_) / cell;
     const double du = dir.x / cell;
     const double dv = dir.z / cell;
     const double y0 = origin.y - yShift, dy = dir.y;
 
     double start = tMin, end = tMax;
-    const double ps[2] = {u0, v0};
+    double* const ps[2] = {&u0, &v0};
     const double ds[2] = {du, dv};
     const int lasts[2] = {nx_ - 1, nz_ - 1};
+    const double froms[2] = {originX_, originZ_};
+    const double xs[2] = {origin.x, origin.z};
     for (int a = 0; a < 2; ++a) {
-        const double p = ps[a], d = ds[a], last = lasts[a];
+        double& p = *ps[a];
+        const double d = ds[a], last = lasts[a];
         if (d == 0.0) {
+            // S17 (PR #126): the far edge origin + last * cell can lie past the last cell
+            // once the grid coordinate is divided in double. A ray straight up or down
+            // there is still on the map.
+            // The reference stores origin and cell as f32, so its far edge is the f32
+            // product, which can lie a little past the double edge. Accept both.
+            const float edgeF = static_cast<float>(froms[a]) +
+                                static_cast<float>(last) * static_cast<float>(cell);
+            if (p > last && (xs[a] <= froms[a] + last * cell || xs[a] == static_cast<double>(edgeF)))
+                p = last;
             if (!(p >= 0.0 && p <= last)) return false;
             continue;
         }
@@ -327,6 +376,14 @@ bool HeightfieldCCD::crossing(const Vec3& origin, const Vec3& dir, double tMin, 
     int i = cellIndex(u0 + du * t, cellsX);
     int j = cellIndex(v0 + dv * t, cellsZ);
 
+    // The block of each level that the ray was last found below, and where.
+    std::size_t belowId[2] = {std::numeric_limits<std::size_t>::max(), std::numeric_limits<std::size_t>::max()};
+    double belowT[2] = {0.0, 0.0};
+    // The coarse block of each level that the ray did not pass over.
+    std::size_t failed[kMaxCoarse];
+    for (int k = 0; k < kMaxCoarse; ++k) failed[k] = std::numeric_limits<std::size_t>::max();
+    const bool leapOn = leapEnabled_ && !coarse_.empty();
+
     // Every iteration advances the cell or the parameter; the cap only guards against
     // pathological rounding so a query always terminates.
     const long long maxSteps = 16LL * (cellsX + cellsZ) + 64;
@@ -339,10 +396,19 @@ bool HeightfieldCCD::crossing(const Vec3& origin, const Vec3& dir, double tMin, 
             const int bi = i / block, bj = j / block;
             const int width = level == 0 ? l2Cols_ : l1Cols_;
             const std::vector<float>& bounds = level == 0 ? level2_ : level1_;
-            const double bound = double(bounds[static_cast<std::size_t>(bj) * width + bi]);
+            const std::size_t id = static_cast<std::size_t>(bj) * width + bi;
+            // A ray that does not rise stays below a bound that it has reached.
+            if (leapOn && belowId[level] == id && t >= belowT[level]) continue;
+            const double bound = double(bounds[id]);
             ++st.boundReads;
             const double y = y0 + dy * t;
-            if (y <= bound) continue;
+            if (y <= bound) {
+                if (leapOn && dy <= 0.0) {
+                    belowId[level] = id;
+                    belowT[level] = t;
+                }
+                continue;
+            }
             const double exit = std::min({leave(u0, du, bi * block, block, cellsX),
                                           leave(v0, dv, bj * block, block, cellsZ), end});
             if (y0 + dy * exit > bound) {
@@ -360,6 +426,18 @@ bool HeightfieldCCD::crossing(const Vec3& origin, const Vec3& dir, double tMin, 
                 above = true;
                 i = along(u0 + du * t, du, i, bi * block, block, cellsX);
                 j = along(v0 + dv * t, dv, j, bj * block, block, cellsZ);
+            }
+        }
+        if (leapOn && size == kBlock2) {
+            double lt = 0.0;
+            int li = 0, lj = 0;
+            const int landed = leap(u0, v0, du, dv, y0, dy, end, t, i, j, failed, lt, li, lj, st);
+            if (landed == 2) return false;
+            if (landed == 1) {
+                t = lt;
+                i = li;
+                j = lj;
+                continue;
             }
         }
         const int firstI = i / size * size, firstJ = j / size * size;
@@ -413,6 +491,99 @@ bool HeightfieldCCD::crossing(const Vec3& origin, const Vec3& dir, double tMin, 
         }
     }
     return false;
+}
+
+
+int HeightfieldCCD::leap(double u0, double v0, double du, double dv, double y0, double dy, double end,
+                         double t, int i, int j, std::size_t* failed, double& outT, int& outI, int& outJ,
+                         HeightfieldQueryStats& st) const {
+    const int fine = kBlock2;
+    const int columns = nx_ - 1, rows = nz_ - 1;
+    int foundSize = 0;
+    double exitI = 0.0, exitJ = 0.0, exit = 0.0;
+    bool found = false;
+    for (std::size_t level = 0; level < coarse_.size(); ++level) {
+        const int size = coarseSize_[level];
+        const int cols = coarseCols_[level];
+        const std::size_t id = static_cast<std::size_t>(j / size) * cols + static_cast<std::size_t>(i / size);
+        if (failed[level] == id) break;
+        ++st.boundReads;
+        const double bound = double(coarse_[level][id]);
+        const double eI = leave(u0, du, i / size * size, size, columns);
+        const double eJ = leave(v0, dv, j / size * size, size, rows);
+        const double e = std::min({eI, eJ, end});
+        // The height of the ray is monotone, so it is above the bound all the way.
+        if (!(y0 + dy * t > bound && y0 + dy * e > bound)) {
+            failed[level] = id;
+            break;
+        }
+        foundSize = size;
+        exitI = eI;
+        exitJ = eJ;
+        exit = e;
+        found = true;
+    }
+    if (!found) return 0;
+    // Rounding can put a side of the current block behind t. The walk then differs.
+    const double nearI = leave(u0, du, i / fine * fine, fine, columns);
+    const double nearJ = leave(v0, dv, j / fine * fine, fine, rows);
+    if (!(nearI > t && nearJ > t)) return 0;
+    if (exit >= end) return 2;
+    if (exitI == exitJ) return 0;
+    const int size = foundSize;
+    // The first cell past the block, along the axis that leaves it. -1 = outside.
+    auto past = [&](int now, double d, int cells) -> int {
+        const int first = now / size * size;
+        if (d > 0.0) {
+            const int next = first + size;
+            return next < cells ? next : -1;
+        }
+        return first - 1;
+    };
+    // The cell along the other axis, if it is clear of the sides of its blocks. -1 = unknown.
+    auto beside = [&](double p, double d, int now, int cells) -> int {
+        if (d == 0.0) return now;
+        const double q = p + d * exit;
+        int at;
+        if (!(q > 0.0)) at = 0;
+        else if (q >= 4.0e18) at = std::numeric_limits<int>::max() / 2;
+        else at = static_cast<int>(q);
+        const int first = at / fine * fine;
+        const int next = std::min(first + fine, cells);
+        int near, far;
+        bool onward;
+        if (d > 0.0) {
+            near = first;
+            far = next;
+            onward = at >= now && at < cells;
+        } else {
+            near = next;
+            far = first;
+            onward = at <= now;
+        }
+        const bool entered = at / fine == now / fine || (static_cast<double>(near) - p) / d < exit;
+        const bool ok = onward && at / size == now / size && entered && (static_cast<double>(far) - p) / d > exit;
+        return ok ? at : -1;
+    };
+    if (exitI < exitJ) {
+        const int nj = beside(v0, dv, j, rows);
+        if (nj < 0) return 0;
+        const int ni = past(i, du, columns);
+        if (ni < 0) return 2;
+        outT = exit;
+        outI = ni;
+        outJ = nj;
+    } else {
+        const int ni = beside(u0, du, i, columns);
+        if (ni < 0) return 0;
+        const int nj = past(j, dv, rows);
+        if (nj < 0) return 2;
+        outT = exit;
+        outI = ni;
+        outJ = nj;
+    }
+    ++st.coarseLeaps;
+    return 1;
 }
 
 static void fillHit(const HeightfieldCCD& hf, const Vec3& origin, const Vec3& dir, double t,
