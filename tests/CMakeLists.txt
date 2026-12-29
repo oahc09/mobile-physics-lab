@@ -217,3 +217,6 @@ if(Python3_FOUND)
         COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_SOURCE_DIR}/scripts -p test_bench.py -v
     )
 endif()
+
+# S12: guided decaying-chunk scheduler + rounding-boundary fallback SIMD
+add_mphys_test(test_guided_scheduler test_guided_scheduler.cpp)
