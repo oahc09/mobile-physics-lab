@@ -187,6 +187,8 @@ add_mphys_test(test_heightfield_ccd test_heightfield_ccd.cpp)
 add_mphys_test(test_bit_exact_snapshot test_bit_exact_snapshot.cpp)
 # S6 zero-copy water surface/bed export views and CPU caustics operator
 add_mphys_test(test_water_caustics test_water_caustics.cpp)
+# S8 water-filled closed Neo-Hookean + TFT membrane, progressive rupture & PB-MPM handoff
+add_mphys_test(test_water_balloon test_water_balloon.cpp)
 
 # S10: Cross-arch bit-exact 4/8-lane SIMD primitives & branchless 4-lane batch SDF queries
 add_mphys_test(test_det_simd test_det_simd.cpp)

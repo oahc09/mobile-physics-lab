@@ -138,6 +138,12 @@ public:
     float positionX(int i) const { return px_[static_cast<std::size_t>(i)]; }
     float positionY(int i) const { return py_[static_cast<std::size_t>(i)]; }
     float displacementX(int i) const { return dx_[static_cast<std::size_t>(i)]; }
+    void setParticleDisplacement(int i, float dx, float dy) {
+        if (i >= 0 && i < count_) {
+            dx_[static_cast<std::size_t>(i)] = dx;
+            dy_[static_cast<std::size_t>(i)] = dy;
+        }
+    }
     float displacementY(int i) const { return dy_[static_cast<std::size_t>(i)]; }
     PbMpmMaterial material(int i) const { return mat_[static_cast<std::size_t>(i)]; }
     float liquidDensity(int i) const { return density_[static_cast<std::size_t>(i)]; }

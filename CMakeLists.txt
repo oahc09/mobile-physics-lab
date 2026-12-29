@@ -66,6 +66,7 @@ add_library(mphys STATIC
     src/batch_sdf.cpp
     src/heightfield_ccd.cpp
     src/water_caustics.cpp
+    src/water_balloon.cpp
     src/broadphase.cpp
     src/scheduling.cpp
     src/softbody.cpp
