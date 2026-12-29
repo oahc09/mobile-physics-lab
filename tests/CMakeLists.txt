@@ -220,3 +220,11 @@ endif()
 
 # S12: guided decaying-chunk scheduler + rounding-boundary fallback SIMD
 add_mphys_test(test_guided_scheduler test_guided_scheduler.cpp)
+# S13 opt-in cloth weave UV and two-pass orthogonal tangent export
+add_mphys_test(test_cloth_weave test_cloth_weave.cpp)
+if(Python3_FOUND)
+    add_test(
+        NAME test_review_sheet
+        COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_SOURCE_DIR}/scripts -p test_review_sheet.py -v
+    )
+endif()

@@ -166,6 +166,37 @@ struct BandedClothConfig {
     bool useNeon = true;
 };
 
+// Triangles of a smooth surface over a BandedClothSim, for drawing.
+// Ported from symplect3d Cloth::refined_mesh (commit 26b5318): the uniform cubic B-spline
+// with the simulation vertices as control points, continued beyond the border with
+// mirrored points. Arrays are row by row. Scratch arrays are reused between exports.
+struct ClothMesh {
+    int columns = 0;   // vertices per row
+    int rows = 0;
+    std::vector<float> px, py, pz;
+    // Unit normals oriented as down-the-rows cross along-the-columns, or zero where the
+    // surface is degenerate.
+    std::vector<float> nx, ny, nz;
+    // Two triangles per cell, 3 indices each, wound so that their faces agree with the normals.
+    std::vector<std::uint32_t> triangles;
+    std::vector<float> scratch;
+};
+
+// Where the fabric of a ClothMesh lies on its sheet and which way it runs there, one entry
+// per vertex in the order of ClothMesh positions. It is kept apart from the mesh, so only
+// those who ask for it pay its 20 bytes per vertex.
+// Ported from symplect3d ClothWeave (PR #116, commit 64da466).
+struct ClothWeave {
+    int columns = 0;
+    int rows = 0;
+    // Place on the flat sheet from 0 to 1, u along the columns and v along the rows.
+    std::vector<float> u, v;
+    // Unit direction of the warp yarns towards larger v, at right angles to the normal,
+    // or zero where the normal is zero. normal.cross(tangent) points towards larger u,
+    // along the weft unless the weave is sheared.
+    std::vector<float> tx, ty, tz;
+};
+
 // Standalone cloth driven by the banded direct solver.
 class BandedClothSim {
 public:
@@ -193,6 +224,18 @@ public:
     // Validates everything first; on failure the cloth is left bit-identical. The grid size
     // must match. Wind field and drag settings are configuration and stay as they are.
     SnapshotError restoreSnapshot(const uint8_t* data, size_t size);
+
+    // ---- S13 refined drawing mesh and opt-in weave export (symplect3d PR #116) ----
+    // Builds the cubic B-spline drawing mesh with 'factor' cells along each side of a
+    // simulation cell. Does not change the simulation. Reuses the capacity of 'out', so a
+    // repeated export of the same size performs no heap allocation. Returns false and leaves
+    // 'out' unchanged for factor < 1, more than 2^26 vertices, or a non-finite state.
+    bool refinedMesh(int factor, ClothMesh& out) const;
+    // The same mesh together with fabric UVs and warp tangents. The mesh is bit-identical to
+    // refinedMesh(). Tangents use two Gram-Schmidt passes against the normal; where the
+    // row derivative is collinear with a non-zero normal, a unit tangent orthogonal to the
+    // normal is chosen instead. Same failure rules; on failure both outputs are unchanged.
+    bool refinedMeshWithWeave(int factor, ClothMesh& mesh, ClothWeave& weave) const;
 
     // ---- P6 GIA self-intersection untangling (opt-in, off by default) ----
     void enableSelfIntersectionUntangle(const ClothUntangleParams& params = ClothUntangleParams{});

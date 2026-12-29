@@ -1297,4 +1297,269 @@ uint64_t BandedStrandSim::stateHash() const {
     return h;
 }
 
+
+// ---------------------------------------------------------------------------
+// S13: refined drawing mesh and opt-in weave export.
+// Ported from symplect3d src/cloth.rs, Cloth::refine / refined_mesh_with_weave
+// (commits 26b5318 and 64da466, PR #116). MIT License, Copyright (c) 2026 tuzumi minami.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct RV3 {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+};
+
+// One position of a uniform cubic B-spline: the segment and the weights of four points.
+struct SplineSample {
+    int segment = 0;
+    float w[4] = {0, 0, 0, 0};
+    float d[4] = {0, 0, 0, 0};  // derivative of the weights by the segment parameter
+};
+
+SplineSample splineSample(int count, int factor, int k) {
+    SplineSample s;
+    // The last sample ends the last segment instead of starting another.
+    s.segment = std::min(k / factor, count - 2);
+    const float t = float(k - s.segment * factor) / float(factor);
+    const float r = 1.0f - t;
+    s.w[0] = r * r * r;
+    s.w[1] = (3.0f * t - 6.0f) * t * t + 4.0f;
+    s.w[2] = ((3.0f - 3.0f * t) * t + 3.0f) * t + 1.0f;
+    s.w[3] = t * t * t;
+    for (float& v : s.w) v /= 6.0f;
+    s.d[0] = -r * r;
+    s.d[1] = (3.0f * t - 4.0f) * t;
+    s.d[2] = (2.0f - 3.0f * t) * t + 1.0f;
+    s.d[3] = t * t;
+    for (float& v : s.d) v *= 0.5f;
+    return s;
+}
+
+// The four control points, with mirrored ones beyond the ends.
+template <class At>
+void splinePoints(const SplineSample& s, int count, At at, RV3 p[4]) {
+    const int i = s.segment;
+    p[1] = at(i);
+    p[2] = at(i + 1);
+    if (i == 0) {
+        const RV3 a = at(0), b = at(1);
+        p[0] = RV3{a.x * 2.0f - b.x, a.y * 2.0f - b.y, a.z * 2.0f - b.z};
+    } else {
+        p[0] = at(i - 1);
+    }
+    if (i + 2 == count) {
+        const RV3 a = at(count - 1), b = at(count - 2);
+        p[3] = RV3{a.x * 2.0f - b.x, a.y * 2.0f - b.y, a.z * 2.0f - b.z};
+    } else {
+        p[3] = at(i + 2);
+    }
+}
+
+template <class At>
+RV3 splineBlend(const SplineSample& s, int count, At at) {
+    RV3 p[4];
+    splinePoints(s, count, at, p);
+    const float* w = s.w;
+    return RV3{p[0].x * w[0] + p[1].x * w[1] + p[2].x * w[2] + p[3].x * w[3],
+               p[0].y * w[0] + p[1].y * w[1] + p[2].y * w[2] + p[3].y * w[3],
+               p[0].z * w[0] + p[1].z * w[1] + p[2].z * w[2] + p[3].z * w[3]};
+}
+
+// Value and derivative. The slope weights add up to zero, so differences from one point
+// lose less to rounding and give exactly zero for equal points.
+template <class At>
+void splineEvaluate(const SplineSample& s, int count, At at, RV3& value, RV3& slope) {
+    RV3 p[4];
+    splinePoints(s, count, at, p);
+    const float* w = s.w;
+    const float* d = s.d;
+    value = RV3{p[0].x * w[0] + p[1].x * w[1] + p[2].x * w[2] + p[3].x * w[3],
+                p[0].y * w[0] + p[1].y * w[1] + p[2].y * w[2] + p[3].y * w[3],
+                p[0].z * w[0] + p[1].z * w[1] + p[2].z * w[2] + p[3].z * w[3]};
+    const RV3 a{p[0].x - p[1].x, p[0].y - p[1].y, p[0].z - p[1].z};
+    const RV3 b{p[2].x - p[1].x, p[2].y - p[1].y, p[2].z - p[1].z};
+    const RV3 c{p[3].x - p[1].x, p[3].y - p[1].y, p[3].z - p[1].z};
+    slope = RV3{a.x * d[0] + b.x * d[2] + c.x * d[3],
+                a.y * d[0] + b.y * d[2] + c.y * d[3],
+                a.z * d[0] + b.z * d[2] + c.z * d[3]};
+}
+
+bool finite3(const RV3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+RV3 normalizeOrZero(const RV3& v) {
+    const float len2 = v.x * v.x + v.y * v.y + v.z * v.z;
+    if (!(len2 > 0.0f) || !std::isfinite(len2)) return RV3{};
+    const float inv = 1.0f / std::sqrt(len2);
+    const RV3 out{v.x * inv, v.y * inv, v.z * inv};
+    return finite3(out) ? out : RV3{};
+}
+
+// Removes the component along the unit normal and normalizes; zero if nothing is left.
+RV3 flattenOnto(const RV3& t, const RV3& n) {
+    const float d = t.x * n.x + t.y * n.y + t.z * n.z;
+    return normalizeOrZero(RV3{t.x - n.x * d, t.y - n.y * d, t.z - n.z * d});
+}
+
+// Any unit vector orthogonal to the unit normal n.
+RV3 anyOrthogonal(const RV3& n) {
+    const float ax = std::fabs(n.x), ay = std::fabs(n.y), az = std::fabs(n.z);
+    RV3 axis{};
+    if (ax <= ay && ax <= az) axis.x = 1.0f;
+    else if (ay <= az) axis.y = 1.0f;
+    else axis.z = 1.0f;
+    const RV3 c{n.y * axis.z - n.z * axis.y, n.z * axis.x - n.x * axis.z, n.x * axis.y - n.y * axis.x};
+    return flattenOnto(c, n);
+}
+
+constexpr long long kMaxRefinedVertices = 1LL << 26;
+
+bool refinedSize(int cols, int rows, int factor, int& fineCols, int& fineRows) {
+    if (factor < 1 || cols < 2 || rows < 2) return false;
+    const long long fc = static_cast<long long>(cols - 1) * factor + 1;
+    const long long fr = static_cast<long long>(rows - 1) * factor + 1;
+    if (fc > kMaxRefinedVertices || fr > kMaxRefinedVertices || fc * fr > kMaxRefinedVertices) return false;
+    fineCols = static_cast<int>(fc);
+    fineRows = static_cast<int>(fr);
+    return true;
+}
+
+void fitFloats(std::vector<float>& v, size_t n) {
+    if (v.size() != n) v.resize(n);
+}
+
+bool buildRefined(const BandedClothSim& sim, int factor, ClothMesh& mesh, ClothWeave* weave) {
+    const int cols = sim.config().cols;
+    const int rows = sim.config().rows;
+    int fc = 0, fr = 0;
+    if (!refinedSize(cols, rows, factor, fc, fr)) return false;
+    const ParticleSoA& p = sim.particles();
+    const size_t n = static_cast<size_t>(cols) * static_cast<size_t>(rows);
+    if (p.px.size() < n || p.py.size() < n || p.pz.size() < n) return false;
+    auto get = [&](int r, int c) {
+        const size_t i = static_cast<size_t>(r) * static_cast<size_t>(cols) + static_cast<size_t>(c);
+        return RV3{p.px[i], p.py[i], p.pz[i]};
+    };
+    for (size_t i = 0; i < n; ++i) {
+        if (!std::isfinite(p.px[i]) || !std::isfinite(p.py[i]) || !std::isfinite(p.pz[i])) return false;
+    }
+
+    // Check mirrored overflow before touching the outputs, so a rejected export leaves them unchanged.
+    for (int row = 0; row < rows; ++row) {
+        for (int k = 0; k < fc; ++k) {
+            const SplineSample s = splineSample(cols, factor, k);
+            RV3 point, slope;
+            splineEvaluate(s, cols, [&](int c) { return get(row, c); }, point, slope);
+            if (!finite3(point) || !finite3(slope)) return false;
+        }
+    }
+    for (int j = 0; j < fr; ++j) {
+        const SplineSample s = splineSample(rows, factor, j);
+        for (int k = 0; k < fc; ++k) {
+            auto columnPoint = [&](int r) {
+                const SplineSample cs = splineSample(cols, factor, k);
+                RV3 pnt, sl;
+                splineEvaluate(cs, cols, [&](int c) { return get(r, c); }, pnt, sl);
+                return pnt;
+            };
+            RV3 point, down;
+            splineEvaluate(s, rows, columnPoint, point, down);
+            if (!finite3(point)) return false;
+        }
+    }
+
+    // Evaluate the tensor product one direction at a time: first along every row.
+    // scratch layout: points xyz then slopes xyz.
+    const size_t mid = static_cast<size_t>(rows) * static_cast<size_t>(fc);
+    fitFloats(mesh.scratch, mid * 6);
+    float* scratch = mesh.scratch.data();
+    for (int row = 0; row < rows; ++row) {
+        for (int k = 0; k < fc; ++k) {
+            const SplineSample s = splineSample(cols, factor, k);
+            RV3 point, slope;
+            splineEvaluate(s, cols, [&](int c) { return get(row, c); }, point, slope);
+            if (!finite3(point) || !finite3(slope)) return false;
+            const size_t m = static_cast<size_t>(row) * static_cast<size_t>(fc) + static_cast<size_t>(k);
+            scratch[m] = point.x;
+            scratch[mid + m] = point.y;
+            scratch[2 * mid + m] = point.z;
+            scratch[3 * mid + m] = slope.x;
+            scratch[4 * mid + m] = slope.y;
+            scratch[5 * mid + m] = slope.z;
+        }
+    }
+
+    const size_t total = static_cast<size_t>(fc) * static_cast<size_t>(fr);
+    fitFloats(mesh.px, total); fitFloats(mesh.py, total); fitFloats(mesh.pz, total);
+    fitFloats(mesh.nx, total); fitFloats(mesh.ny, total); fitFloats(mesh.nz, total);
+    mesh.columns = fc;
+    mesh.rows = fr;
+    if (weave) {
+        fitFloats(weave->u, total); fitFloats(weave->v, total);
+        fitFloats(weave->tx, total); fitFloats(weave->ty, total); fitFloats(weave->tz, total);
+        weave->columns = fc;
+        weave->rows = fr;
+    }
+
+    for (int j = 0; j < fr; ++j) {
+        const SplineSample s = splineSample(rows, factor, j);
+        for (int k = 0; k < fc; ++k) {
+            auto pointAt = [&](int r) {
+                const size_t m = static_cast<size_t>(r) * static_cast<size_t>(fc) + static_cast<size_t>(k);
+                return RV3{scratch[m], scratch[mid + m], scratch[2 * mid + m]};
+            };
+            auto slopeAt = [&](int r) {
+                const size_t m = static_cast<size_t>(r) * static_cast<size_t>(fc) + static_cast<size_t>(k);
+                return RV3{scratch[3 * mid + m], scratch[4 * mid + m], scratch[5 * mid + m]};
+            };
+            RV3 point, down;
+            splineEvaluate(s, rows, pointAt, point, down);
+            const RV3 right = splineBlend(s, rows, slopeAt);
+            if (!finite3(point)) return false;
+            const RV3 cr{down.y * right.z - down.z * right.y, down.z * right.x - down.x * right.z,
+                         down.x * right.y - down.y * right.x};
+            const RV3 normal = normalizeOrZero(cr);
+            const size_t o = static_cast<size_t>(j) * static_cast<size_t>(fc) + static_cast<size_t>(k);
+            mesh.px[o] = point.x; mesh.py[o] = point.y; mesh.pz[o] = point.z;
+            mesh.nx[o] = normal.x; mesh.ny[o] = normal.y; mesh.nz[o] = normal.z;
+            if (weave) {
+                RV3 t{};
+                if (!(normal.x == 0.0f && normal.y == 0.0f && normal.z == 0.0f)) {
+                    // Where the weave is all but collapsed, the normal is mostly rounding
+                    // error and can lie near 'down'. The second pass removes what the first leaves.
+                    t = flattenOnto(flattenOnto(down, normal), normal);
+                    if (t.x == 0.0f && t.y == 0.0f && t.z == 0.0f) t = anyOrthogonal(normal);
+                }
+                weave->tx[o] = t.x; weave->ty[o] = t.y; weave->tz[o] = t.z;
+                weave->u[o] = float(k) / float(fc - 1);
+                weave->v[o] = float(j) / float(fr - 1);
+            }
+        }
+    }
+
+    const size_t cells = static_cast<size_t>(fc - 1) * static_cast<size_t>(fr - 1);
+    if (mesh.triangles.size() != cells * 6) mesh.triangles.resize(cells * 6);
+    size_t w = 0;
+    for (int j = 1; j < fr; ++j) {
+        for (int k = 1; k < fc; ++k) {
+            const std::uint32_t d = static_cast<std::uint32_t>(j * fc + k);
+            const std::uint32_t a = d - static_cast<std::uint32_t>(fc) - 1;
+            const std::uint32_t b = d - static_cast<std::uint32_t>(fc);
+            const std::uint32_t c = d - 1;
+            mesh.triangles[w++] = a; mesh.triangles[w++] = c; mesh.triangles[w++] = b;
+            mesh.triangles[w++] = b; mesh.triangles[w++] = c; mesh.triangles[w++] = d;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool BandedClothSim::refinedMesh(int factor, ClothMesh& out) const {
+    return buildRefined(*this, factor, out, nullptr);
+}
+
+bool BandedClothSim::refinedMeshWithWeave(int factor, ClothMesh& mesh, ClothWeave& weave) const {
+    return buildRefined(*this, factor, mesh, &weave);
+}
+
 } // namespace mphys
